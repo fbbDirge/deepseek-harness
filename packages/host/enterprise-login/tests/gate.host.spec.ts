@@ -610,6 +610,15 @@ it('permits one of two concurrent employee claims on a fresh shared home and pin
   expect(results.sort()).toEqual([200, 403])
 })
 
+interface CredentialResolver {
+  resolve(ref: string): Promise<{ value: string } | undefined>
+}
+
+function resolveStoredCredential(ctx: { get(name: never): unknown }, ref: string) {
+  const credentials = ctx.get('credentials' as never) as CredentialResolver
+  return credentials.resolve(ref)
+}
+
 it('auto-fills model gateway baseUrl, personal API key and model names on employee login and clears key on logout', async () => {
   const revoked: string[] = []
   const host = await launch({
@@ -659,7 +668,7 @@ it('auto-fills model gateway baseUrl, personal API key and model names on employ
   expect(JSON.stringify(loginJson)).not.toContain('dshgw_personal_key_')
 
   // Personal key written to the real LocalCredentialProvider (.credentials.yaml)
-  const resolvedKey = await (host.ctx.get('credentials' as never) as { resolve(ref: string): Promise<{ value: string } | undefined> }).resolve('DSH_ENTERPRISE_GATEWAY_API_KEY')
+  const resolvedKey = await resolveStoredCredential(host.ctx, 'DSH_ENTERPRISE_GATEWAY_API_KEY')
   expect(resolvedKey?.value).toBe('dshgw_personal_key_0123456789abcdefghijklmnopqrstuvwxyz')
   // Provider route (baseURL, apiKeyEnv, models) written to llm-pi-ai
   expect(mutations).toEqual([{
@@ -695,7 +704,7 @@ it('auto-fills model gateway baseUrl, personal API key and model names on employ
   const sessionRes = await (await host.get('/enterprise-auth/session', jar)).json() as Record<string, unknown>
   expect(sessionRes.gateway).toEqual(loginJson.gateway)
   expect((await host.post('logout', {}, jar)).status).toBe(200)
-  const afterLogout = await (host.ctx.get('credentials' as never) as { resolve(ref: string): Promise<{ value: string } | undefined> }).resolve('DSH_ENTERPRISE_GATEWAY_API_KEY')
+  const afterLogout = await resolveStoredCredential(host.ctx, 'DSH_ENTERPRISE_GATEWAY_API_KEY')
   expect(afterLogout).toBeUndefined()
   await vi.waitFor(() => { expect(revoked).toEqual(['demo-user']) })
 })
@@ -718,6 +727,6 @@ it('does not write personal gateway credentials into a shared non-bound profile'
   const op = issued(await host.get(host.entry))
   const loginRes = await host.post('login', host.payload, op)
   expect(loginRes.status).toBe(200)
-  const resolvedKey = await (host.ctx.get('credentials' as never) as { resolve(ref: string): Promise<{ value: string } | undefined> }).resolve('DSH_ENTERPRISE_GATEWAY_API_KEY')
+  const resolvedKey = await resolveStoredCredential(host.ctx, 'DSH_ENTERPRISE_GATEWAY_API_KEY')
   expect(resolvedKey).toBeUndefined()
 })

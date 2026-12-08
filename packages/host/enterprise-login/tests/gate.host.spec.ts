@@ -729,4 +729,58 @@ it('does not write personal gateway credentials into a shared non-bound profile'
   expect(loginRes.status).toBe(200)
   const resolvedKey = await resolveStoredCredential(host.ctx, 'DSH_ENTERPRISE_GATEWAY_API_KEY')
   expect(resolvedKey).toBeUndefined()
+  const resumeRes = await host.post('resume', {}, op)
+  expect(resumeRes.status).toBe(200)
+  expect(await resumeRes.json()).toEqual({ authenticated: false })
+})
+
+it('persists bound employee login across Host restarts, resumes via /enterprise-auth/resume, and clears on logout', async () => {
+  const host1 = await launch()
+  vi.stubEnv('DSH_ENTERPRISE_WEKNORA_PROFILE_MODE', 'employee')
+  await host1.ctx.plugin(Enterprise).await()
+  const op1 = issued(await host1.get(host1.entry))
+  const loginRes = await host1.post('login', host1.payload, op1)
+  expect(loginRes.status).toBe(200)
+  expect((await host1.get('/product', op1 + '; ' + issued(loginRes))).status).toBe(200)
+
+  // Simulate quitting Desktop: dispose the first Host completely, then launch a fresh Host on the same DSH_HOME
+  await host1.ctx.fiber.dispose()
+
+  const ctx2 = new Context()
+  onTestFinished(async () => { await ctx2.fiber.dispose() })
+  ctx2.provide('webAccessGateRequired', true)
+  await ctx2.plugin(WebServer, { host: '127.0.0.1', port: 0 }).await()
+  await ctx2.plugin(Connection).await()
+  await ctx2.plugin(LocalCredentials, { path: join(host1.dir, 'test.yaml'), watch: false }).await()
+  await ctx2.plugin(Token, { cookieMaxAgeDays: 30 }).await()
+  ctx2.effect(() => ctx2.webServer.register({
+    kind: 'exact', path: '/product', auth: 'anonymous',
+    resource: async () => new Response('product-after-resume'),
+  }))
+  await ctx2.plugin(Enterprise).await()
+  const origin2 = ctx2.webServer.getOrigin()
+  const entries2: WebEntryUrl[] = []
+  ctx2.emit(ctx2.webServer, 'webserver/entry-url', origin2, entries2)
+  const get2 = (path: string, cookie = '') => fetch(new URL(path, origin2), { headers: { cookie }, redirect: 'manual' })
+  const post2 = (endpoint: string, body: object, cookie: string) => fetch(new URL('/enterprise-auth/' + endpoint, origin2), {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual',
+  })
+
+  const op2 = issued(await get2(entries2[0]!.url))
+  // Without resume, protected routes still fail closed
+  expect((await get2('/product', op2)).status).toBe(401)
+  // Silent resume succeeds with operator cookie alone and issues a fresh Host session cookie
+  const resumeRes = await post2('resume', {}, op2)
+  expect(resumeRes.status).toBe(200)
+  const resumedSession = issued(resumeRes)
+  expect(await resumeRes.json()).toMatchObject({ authenticated: true, tenant: { code: 'DEMO' }, appCode: 'DSH', user: { id: 'demo-user' } })
+  const jar2 = op2 + '; ' + resumedSession
+  expect(await (await get2('/product', jar2)).text()).toBe('product-after-resume')
+
+  // Explicit logout revokes both local persisted session and server session
+  expect((await post2('logout', {}, jar2)).status).toBe(200)
+  const resumeAfterLogout = await post2('resume', {}, op2)
+  expect(resumeAfterLogout.status).toBe(200)
+  expect(resumeAfterLogout.headers.getSetCookie()).toEqual([])
+  expect(await resumeAfterLogout.json()).toEqual({ authenticated: false })
 })

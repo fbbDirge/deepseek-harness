@@ -1,6 +1,11 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
-import { openEnterpriseLogin } from '../src/enterprise-login.ts'
+import {
+  openEnterpriseLogin,
+  signOutEnterpriseSession,
+  tryResumeEnterpriseLogin,
+  verifyEnterpriseSessionActive,
+} from '../src/enterprise-login.ts'
 
 const desktop = vi.hoisted(() => ({
   handle: vi.fn<(scheme: string, route: (request: Request) => Promise<Response> | Response) => void>(),
@@ -73,4 +78,45 @@ it('tears down the isolated login window and its protocol when the Host stops', 
   await expect(result).rejects.toThrow('cancelled')
   expect(closed).not.toHaveBeenCalled()
   expect(desktop.unhandle).toHaveBeenCalledWith('dsh-app')
+})
+
+it('silently resumes a verified persisted Host session without opening a login window', async () => {
+  const expiresAt = Date.now() + 60_000
+  const network = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ authenticated: true, expiresAt }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'set-cookie': enterpriseCookie + '; HttpOnly; Path=/' },
+    }))
+  vi.stubGlobal('fetch', network)
+  const resumed = await tryResumeEnterpriseLogin(authority, privateCookie, new AbortController().signal)
+  expect(resumed).toEqual({ cookie: privateCookie + '; ' + enterpriseCookie, expiresAt })
+  const [url, init] = network.mock.calls[0]!
+  expect(url).toEqual(new URL(authority + '/enterprise-auth/resume'))
+  expect(init?.method).toBe('POST')
+  expect(new Headers(init?.headers).get('cookie')).toBe(privateCookie)
+  expect(new Headers(init?.headers).get('origin')).toBe(authority)
+})
+
+it('falls back cleanly when resume is unavailable, unauthenticated, or missing a session cookie', async () => {
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ authenticated: false }))
+    .mockResolvedValueOnce(Response.json({ authenticated: true, expiresAt: Date.now() + 60_000 })))
+  await expect(tryResumeEnterpriseLogin(authority, privateCookie, new AbortController().signal)).resolves.toBeUndefined()
+  await expect(tryResumeEnterpriseLogin(authority, privateCookie, new AbortController().signal)).resolves.toBeUndefined()
+  await expect(tryResumeEnterpriseLogin(authority, privateCookie, new AbortController().signal)).resolves.toBeUndefined()
+})
+
+it('signs out via /enterprise-auth/logout and detects revoked sessions via /enterprise-auth/session', async () => {
+  const network = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ authenticated: false }))
+    .mockResolvedValueOnce(Response.json({ authenticated: false }))
+    .mockResolvedValueOnce(Response.json({ authenticated: true, expiresAt: Date.now() + 60_000 }))
+  vi.stubGlobal('fetch', network)
+  const combined = privateCookie + '; ' + enterpriseCookie
+  await signOutEnterpriseSession(authority, combined)
+  expect(network.mock.calls[0]![0]).toEqual(new URL(authority + '/enterprise-auth/logout'))
+  expect(new Headers(network.mock.calls[0]![1]?.headers).get('cookie')).toBe(combined)
+  await expect(verifyEnterpriseSessionActive(authority, combined)).resolves.toBe(false)
+  await expect(verifyEnterpriseSessionActive(authority, combined)).resolves.toBe(true)
 })

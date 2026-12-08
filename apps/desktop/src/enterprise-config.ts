@@ -108,7 +108,7 @@ export function applyEnterpriseResourceEnvironment(
   return merged
 }
 
-function hasInstalledBundle(projectDir: string, packageName: string): boolean {
+function hasInstalledBundle(projectDir: string, packageName: string, tarball?: string): boolean {
   const manifestPath = join(projectDir, 'package.json')
   const installedPath = join(projectDir, 'node_modules', ...packageName.split('/'), 'package.json')
   if (!existsSync(manifestPath) || !existsSync(installedPath)) return false
@@ -117,8 +117,16 @@ function hasInstalledBundle(projectDir: string, packageName: string): boolean {
     dsh?: { profile?: { bundles?: unknown } }
   }
   const bundles = manifest.dsh?.profile?.bundles
-  return Object.hasOwn(manifest.dependencies ?? {}, packageName)
-    && Array.isArray(bundles) && bundles.includes(packageName)
+  if (!Object.hasOwn(manifest.dependencies ?? {}, packageName) || !Array.isArray(bundles) || !bundles.includes(packageName)) {
+    return false
+  }
+  const spec = manifest.dependencies?.[packageName]
+  if (tarball !== undefined && typeof spec === 'string' && spec.startsWith('file:')
+    && (spec.includes('/enterprise/bundles/') || spec.includes('\\enterprise\\bundles\\'))
+    && spec !== `file:${tarball}`) {
+    return false
+  }
+  return true
 }
 
 /**
@@ -136,8 +144,8 @@ export async function ensureEnterpriseResourceBundles(
   if (config === undefined || config.bundles.length === 0) return
   const installAnchor = join(runtime.dsh, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   for (const bundle of config.bundles) {
-    if (hasInstalledBundle(projectDir, bundle.name)) continue
     const tarball = resolveContainedPath(enterpriseDir, bundle.file)
+    if (hasInstalledBundle(projectDir, bundle.name, tarball)) continue
     if (tarball === undefined || !existsSync(tarball)) {
       throw new Error(`desktop enterprise: bundled plugin archive missing for ${bundle.name}`)
     }
@@ -155,10 +163,10 @@ export async function ensureEnterpriseResourceBundles(
     }
     const target = { profile: 'desktop', dir: projectDir, installAnchor, cwd: projectDir }
     let result = await runPluginCommand(target, ['add', '--offline', '--ignore-scripts', tarball], execOptions)
-    if (result.exitCode !== 0 || !hasInstalledBundle(projectDir, bundle.name)) {
+    if (result.exitCode !== 0 || !hasInstalledBundle(projectDir, bundle.name, tarball)) {
       result = await runPluginCommand(target, ['add', '--ignore-scripts', tarball], execOptions)
     }
-    if (result.exitCode !== 0 || !hasInstalledBundle(projectDir, bundle.name)) {
+    if (result.exitCode !== 0 || !hasInstalledBundle(projectDir, bundle.name, tarball)) {
       throw new Error(`desktop enterprise: failed to install bundled plugin ${bundle.name} (${result.logPath})`)
     }
   }

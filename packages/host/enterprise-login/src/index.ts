@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { createEnterpriseProvider, EnterpriseError } from './provider.ts'
 import type { EnterpriseGatewayConfig } from './provider.ts'
 import { enterpriseAsset } from './page.ts'
+import { clearStoredEnterpriseSession, readStoredEnterpriseSession, writeStoredEnterpriseSession } from './session-store.ts'
 
 const gatewayKeyRef = 'DSH_ENTERPRISE_GATEWAY_API_KEY'
 
@@ -198,7 +199,12 @@ export function apply(ctx: Context): void {
     let grant: T
     try { grant = await exchange(session.credential, lifetime) }
     catch (error) {
-      if (error instanceof EnterpriseError && error.status === 401) session.revoke()
+      if (error instanceof EnterpriseError && error.status === 401) {
+        if (provider.bound && session === owner) {
+          try { clearStoredEnterpriseSession(provider.sessionFile) } catch { /* ignore cleanup error */ }
+        }
+        session.revoke()
+      }
       throw error
     }
     lifetime.throwIfAborted()
@@ -302,6 +308,27 @@ export function apply(ctx: Context): void {
     try { await credentials.unset(gatewayKeyRef) } catch { /* ignore store errors on logout */ }
   }
 
+  async function syncGatewayConfig(created: Session): Promise<void> {
+    if (!provider.bound || !created.credential) return
+    try {
+      const gateway = await provider.exchangeGateway(created.origin, created.credential, created.lifetime.signal)
+      if (gateway && owner === created && !created.lifetime.signal.aborted) {
+        const applied = await applyGatewayConfig(gateway)
+        if (applied) {
+          created.gateway = {
+            provider: gateway.provider,
+            displayName: gateway.displayName,
+            protocol: gateway.protocol,
+            baseUrl: gateway.baseUrl,
+            defaultModel: gateway.defaultModel,
+            models: gateway.models.map(m => m.id),
+            ...(gateway.department ? { department: gateway.department } : {}),
+          }
+        }
+      }
+    } catch { /* model gateway auto-configuration is best-effort */ }
+  }
+
   function issue(req: IncomingMessage, res: ServerResponse,
     login: AuthenticatedLogin, revision: number, previous: Session | undefined): Session {
     const { identity, origin, credential: secret } = login
@@ -372,7 +399,7 @@ export function apply(ctx: Context): void {
         return
       }
     }
-    if (req.method === 'POST' && [prefix + 'resolve', prefix + 'login', prefix + 'logout'].includes(path)) {
+    if (req.method === 'POST' && [prefix + 'resolve', prefix + 'login', prefix + 'logout', prefix + 'resume'].includes(path)) {
       if (!signedOperator) throw new EnterpriseError(401, '请从 DSH 启动时显示的地址重新打开登录页。')
       const revision = loginRevision
       const data = await body(req)
@@ -382,11 +409,47 @@ export function apply(ctx: Context): void {
         if (provider.bound && !owner && revision === loginRevision) loginRevision++
         session?.revoke()
         if (provider.bound) {
-          if (previousOrigin && previousCredential) void provider.revokeGateway(previousOrigin, previousCredential)
+          try { clearStoredEnterpriseSession(provider.sessionFile) } catch { /* ignore cleanup error */ }
+          if (previousOrigin && previousCredential) {
+            const timeout = AbortSignal.timeout(2_000)
+            await Promise.allSettled([
+              provider.revokeGateway(previousOrigin, previousCredential, timeout),
+              provider.logout(previousOrigin, previousCredential, timeout),
+            ])
+          }
           await clearGatewayCredential()
         }
         res.setHeader('set-cookie', `${sessionCookie(req)}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureAttr}`)
         json(res, 200, { authenticated: false })
+      } else if (path === prefix + 'resume') {
+        if (!provider.bound) {
+          json(res, 200, { authenticated: false })
+          return
+        }
+        const stored = readStoredEnterpriseSession(provider.sessionFile)
+        if (!stored) {
+          json(res, 200, { authenticated: false })
+          return
+        }
+        let resumed: AuthenticatedLogin
+        try {
+          resumed = await provider.resume(stored)
+        } catch (error) {
+          if (error instanceof EnterpriseError && (error.status === 401 || error.status === 403)) {
+            try { clearStoredEnterpriseSession(provider.sessionFile) } catch { /* ignore cleanup error */ }
+            json(res, 200, { authenticated: false })
+            return
+          }
+          json(res, 200, { authenticated: false, retryable: true })
+          return
+        }
+        const created = issue(req, res, resumed, revision, session)
+        await syncGatewayConfig(created)
+        json(res, 200, {
+          authenticated: true,
+          ...resumed.identity,
+          ...(created.gateway && { gateway: created.gateway }),
+        })
       } else if (path === prefix + 'resolve') {
         json(res, 200, await provider.resolve(data))
       } else {
@@ -394,23 +457,16 @@ export function apply(ctx: Context): void {
         const created = issue(req, res, login, revision, session)
         if (provider.bound && created.credential) {
           try {
-            const gateway = await provider.exchangeGateway(created.origin, created.credential, created.lifetime.signal)
-            if (gateway && owner === created && !created.lifetime.signal.aborted) {
-              const applied = await applyGatewayConfig(gateway)
-              if (applied) {
-                created.gateway = {
-                  provider: gateway.provider,
-                  displayName: gateway.displayName,
-                  protocol: gateway.protocol,
-                  baseUrl: gateway.baseUrl,
-                  defaultModel: gateway.defaultModel,
-                  models: gateway.models.map(m => m.id),
-                  ...(gateway.department ? { department: gateway.department } : {}),
-                }
-              }
-            }
-          } catch { /* model gateway auto-configuration is best-effort */ }
+            writeStoredEnterpriseSession(provider.sessionFile, {
+              origin: created.origin,
+              enterpriseCode: created.identity.tenant.code,
+              appCode: created.identity.appCode,
+              userId: created.identity.user.id,
+              credential: created.credential,
+            })
+          } catch { /* best-effort session persistence */ }
         }
+        await syncGatewayConfig(created)
         json(res, 200, {
           authenticated: true,
           ...login.identity,

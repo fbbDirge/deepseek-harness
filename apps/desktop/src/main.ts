@@ -70,7 +70,12 @@ import { DesktopBrowserGuests } from './browser-guests.ts'
 import { installDesktopShortcuts } from './keyboard.ts'
 import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
-import { openEnterpriseLogin } from './enterprise-login.ts'
+import {
+  openEnterpriseLogin,
+  signOutEnterpriseSession,
+  tryResumeEnterpriseLogin,
+  verifyEnterpriseSessionActive,
+} from './enterprise-login.ts'
 import {
   applyEnterpriseResourceEnvironment,
   ensureEnterpriseResourceBundles,
@@ -505,6 +510,8 @@ async function main(): Promise<void> {
   let enterpriseWindow: BrowserWindow | undefined
   let expiresAt: number | undefined
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
+  let signingOutEnterprise = false
+  let verifyingEnterpriseSession = false
   const sessionActive = (): boolean => hostCookie !== undefined && (expiresAt === undefined || expiresAt > Date.now())
   const productWindow = (): BrowserWindow | undefined => sessionActive() ? mainWindow : undefined
   const clearEnterpriseSession = (): void => {
@@ -519,6 +526,22 @@ async function main(): Promise<void> {
     welcomeWindow?.hide()
     app.relaunch()
     quitWithoutConfirmation()
+  }
+  const signOutEnterprise = (): void => {
+    if (signingOutEnterprise || quitting || shuttingDown) return
+    signingOutEnterprise = true
+    const url = hostUrl
+    const cookie = hostCookie
+    clearEnterpriseSession()
+    void (url !== undefined && cookie !== undefined ? signOutEnterpriseSession(url, cookie) : Promise.resolve())
+      .finally(() => { restartAtLogin() })
+  }
+  const checkEnterpriseSessionRevoked = (url: string, cookie: string): void => {
+    if (verifyingEnterpriseSession || quitting || shuttingDown || expiresAt === undefined || !sessionActive()) return
+    verifyingEnterpriseSession = true
+    void verifyEnterpriseSessionActive(url, cookie).then((active) => {
+      if (!active && hostUrl === url && hostCookie === cookie) restartAtLogin()
+    }).finally(() => { verifyingEnterpriseSession = false })
   }
   const scheduleExpiry = (): void => {
     if (expiresAt === undefined) return
@@ -604,8 +627,9 @@ async function main(): Promise<void> {
       start: async () => {
         const ready = await host.start()
         const verified = ready.enterpriseLoginRequired !== false
-          ? await openEnterpriseLogin(ready.url, ready.authenticationCookie, loginLifetime.signal,
-            quitWithoutConfirmation, (window) => { enterpriseWindow = window })
+          ? (await tryResumeEnterpriseLogin(ready.url, ready.authenticationCookie, loginLifetime.signal))
+            ?? await openEnterpriseLogin(ready.url, ready.authenticationCookie, loginLifetime.signal,
+              quitWithoutConfirmation, (window) => { enterpriseWindow = window })
           : undefined
         loginLifetime.signal.throwIfAborted()
         const cookie = verified?.cookie ?? ready.authenticationCookie
@@ -899,7 +923,14 @@ async function main(): Promise<void> {
       if (backend.host === undefined || hostUrl === undefined || hostCookie === undefined) {
         return Promise.resolve(new Response(null, { status: 503 }))
       }
-      return forwardWebRequest(request, hostUrl, hostCookie)
+      const currentHostUrl = hostUrl
+      const currentHostCookie = hostCookie
+      return forwardWebRequest(request, currentHostUrl, currentHostCookie).then((response) => {
+        if (response.status === 401 && expiresAt !== undefined) {
+          checkEnterpriseSessionRevoked(currentHostUrl, currentHostCookie)
+        }
+        return response
+      })
     }
     return Promise.resolve(new Response(null, { status: 404 }))
   })
@@ -1341,7 +1372,7 @@ async function main(): Promise<void> {
     { type: 'separator' },
     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
     ...expiresAt !== undefined && sessionActive()
-      ? [{ label: currentDesktopLocale().messages.enterpriseSignOut, click: restartAtLogin }] : [],
+      ? [{ label: currentDesktopLocale().messages.enterpriseSignOut, click: signOutEnterprise }] : [],
     ...process.platform === 'darwin' || process.platform === 'win32'
       ? [{ label: currentDesktopLocale().messages.cliCommandMenu, enabled: sessionActive(),
         click: () => { if (sessionActive()) void commandManager.show() } }] : [],

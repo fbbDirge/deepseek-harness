@@ -5,6 +5,7 @@ import { matchesEmployeeHome } from './employee-home.ts'
 const paths = {
   resolve: '/api/enterprise/resolve',
   login: '/api/enterprise/login',
+  logout: '/api/enterprise/logout',
   session: '/api/enterprise/session',
   weknora: '/api/enterprise/weknora/session',
   market: '/api/enterprise/market/session',
@@ -273,6 +274,7 @@ export function createEnterpriseProvider(origins = process.env.DSH_ENTERPRISE_OR
   const employeeHome = profileMode === 'employee'
   const privateProfile = !!binding || employeeHome
   const ownerFile = dshPath('state', 'enterprise-login', 'employee.json')
+  const sessionFile = dshPath('state', 'enterprise-login', 'session.json')
   const marketEnabled = process.env.DSH_ENTERPRISE_MARKET_MODE === 'enterprise'
   const marketBinding = marketEnabled ? marketBindingFromEnv(process.env.DSH_ENTERPRISE_MARKET_BINDING) : undefined
   if (binding && marketBinding && (binding.origin !== marketBinding.origin || binding.enterpriseCode !== marketBinding.enterpriseCode
@@ -358,6 +360,7 @@ export function createEnterpriseProvider(origins = process.env.DSH_ENTERPRISE_OR
 
   return {
     bound: privateProfile,
+    sessionFile,
     checkHome,
     dedicatedIdentity: requiredApp && Object.freeze({
       origin: requiredApp.origin, enterpriseCode: requiredApp.enterpriseCode, appCode: requiredApp.appCode,
@@ -369,6 +372,30 @@ export function createEnterpriseProvider(origins = process.env.DSH_ENTERPRISE_OR
       return tenantResult(await post(origin, paths.resolve, { enterpriseCode, appCode }), enterpriseCode, appCode)
     },
     authenticate,
+    async resume(
+      stored: { origin: string; enterpriseCode: string; appCode: string; userId: string; credential: string },
+      signal?: AbortSignal,
+    ) {
+      const origin = selectOrigin(stored.origin)
+      const data = await request(origin, paths.session, {
+        ...(signal ? { signal } : {}),
+        headers: { Authorization: `Bearer ${stored.credential}` },
+      })
+      const identity = checkIdentity(data, stored.enterpriseCode, stored.appCode)
+      if (identity.user.id !== stored.userId) return deniedBinding()
+      checkHome(origin, identity, false)
+      return { identity, origin, weknora: weknoraSettings(data), credential: stored.credential }
+    },
+    async logout(origin: string, credential: string, signal?: AbortSignal): Promise<void> {
+      try {
+        await request(selectOrigin(origin), paths.logout, {
+          method: 'POST',
+          ...(signal ? { signal } : {}),
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
+          body: '{}',
+        })
+      } catch { /* best-effort revocation on logout */ }
+    },
     async login(body: unknown) { return (await authenticate(body)).identity },
     async exchange(credential: string, signal: AbortSignal, login?: Awaited<ReturnType<typeof authenticate>>) {
       const expected = binding ?? (employeeHome && login?.weknora?.authorizationReady ? {

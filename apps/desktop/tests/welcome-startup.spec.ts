@@ -1,4 +1,7 @@
 vi.mock('../src/enterprise-login.ts', () => ({
+  tryResumeEnterpriseLogin: vi.fn(async () => undefined),
+  signOutEnterpriseSession: vi.fn(async () => {}),
+  verifyEnterpriseSessionActive: vi.fn(async () => true),
   openEnterpriseLogin: vi.fn(async (_url: string, cookie: string) => ({
     cookie: cookie + '; dsh-enterprise-session=verified', expiresAt: Date.now() + 86_400_000,
   })),

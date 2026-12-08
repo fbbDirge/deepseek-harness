@@ -1,4 +1,7 @@
 vi.mock('../src/enterprise-login.ts', () => ({
+  tryResumeEnterpriseLogin: vi.fn(async () => undefined),
+  signOutEnterpriseSession: vi.fn(async () => {}),
+  verifyEnterpriseSessionActive: vi.fn(async () => true),
   openEnterpriseLogin: vi.fn(async (_url: string, cookie: string) => ({
     cookie: cookie + '; dsh-enterprise-session=verified', expiresAt: Date.now() + 86_400_000,
   })),
@@ -1741,6 +1744,46 @@ describe('desktop main startup', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect((await handler(new Request('dsh-app://app/'))).status).toBe(401)
     expect(harness.app.relaunch).toHaveBeenCalledOnce()
+  })
+
+  it('skips the enterprise login window when silent session resume succeeds', async () => {
+    const { openEnterpriseLogin, tryResumeEnterpriseLogin } = await import('../src/enterprise-login.ts')
+    vi.mocked(tryResumeEnterpriseLogin).mockResolvedValueOnce({
+      cookie: 'dsh-desktop-session=test-private; dsh-enterprise-session=resumed',
+      expiresAt: Date.now() + 300_000,
+    })
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.ready.resolve()
+    await harness.navigated.promise
+    expect(tryResumeEnterpriseLogin).toHaveBeenCalledOnce()
+    expect(openEnterpriseLogin).not.toHaveBeenCalled()
+    expect(harness.connectWelcome).toHaveBeenCalledWith(
+      'http://127.0.0.1:3080/',
+      'dsh-desktop-session=test-private; dsh-enterprise-session=resumed',
+    )
+  })
+
+  it('relaunches to login when a forwarded request returns 401 and the Host reports the enterprise session revoked', async () => {
+    const { verifyEnterpriseSessionActive } = await import('../src/enterprise-login.ts')
+    const { forwardWebRequest } = await import('../src/web-document.ts')
+    vi.mocked(forwardWebRequest).mockResolvedValueOnce(new Response(JSON.stringify({ message: '请先登录 DSH。' }), { status: 401 }))
+    vi.mocked(verifyEnterpriseSessionActive).mockResolvedValueOnce(false)
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.ready.resolve()
+    await harness.navigated.promise
+    const handler = harness.protocolHandle.mock.calls[0]![1]
+    const response = await handler(new Request('dsh-app://app/enterprise-market/catalog'))
+    expect(response.status).toBe(401)
+    await vi.waitFor(() => {
+      expect(verifyEnterpriseSessionActive).toHaveBeenCalledOnce()
+      expect(harness.app.relaunch).toHaveBeenCalledOnce()
+    })
   })
 
   it('holds boot injections until the Host is ready and rejects foreign boot callers', async () => {

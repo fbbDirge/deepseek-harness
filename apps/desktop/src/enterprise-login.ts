@@ -12,6 +12,93 @@ export interface DesktopEnterpriseSession {
   expiresAt: number
 }
 
+function isVerifiedSessionState(state: unknown): state is { authenticated: true; expiresAt: number } {
+  return typeof state === 'object' && state !== null && 'authenticated' in state && state.authenticated === true
+    && 'expiresAt' in state && typeof state.expiresAt === 'number' && Number.isSafeInteger(state.expiresAt)
+    && state.expiresAt > Date.now()
+}
+
+/**
+ * Attempt to resume a previously persisted bound enterprise session silently before showing the login window.
+ * @param host - URL announced on private parent IPC.
+ * @param desktopCookie - current Host's private operator cookie.
+ * @param signal - cancelled on Host failure, replacement or application shutdown.
+ * @returns Verified Desktop and enterprise cookies when resume succeeds, or `undefined` to show the login UI.
+ */
+export async function tryResumeEnterpriseLogin(
+  host: string, desktopCookie: string, signal: AbortSignal,
+): Promise<DesktopEnterpriseSession | undefined> {
+  signal.throwIfAborted()
+  const target = new URL('/enterprise-auth/resume', host)
+  try {
+    const response = await fetch(target, {
+      method: 'POST',
+      headers: {
+        cookie: desktopCookie,
+        'content-type': 'application/json',
+        origin: target.origin,
+        'sec-fetch-site': 'same-origin',
+      },
+      body: '{}',
+      redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    })
+    if (!response.ok) return undefined
+    const enterpriseCookie = response.headers.getSetCookie().map(line => line.split(';', 1)[0] ?? '')
+      .find(part => SESSION_COOKIE.test(part))
+    const state: unknown = await response.json()
+    if (enterpriseCookie === undefined || !isVerifiedSessionState(state)) return undefined
+    return { cookie: desktopCookie + '; ' + enterpriseCookie, expiresAt: state.expiresAt }
+  } catch (error) {
+    if (signal.aborted) throw error
+    return undefined
+  }
+}
+
+/**
+ * Clear the Host's active and persisted enterprise session before relaunching at login.
+ * @param host - URL announced on private parent IPC.
+ * @param cookie - combined Desktop and enterprise cookie pair.
+ */
+export async function signOutEnterpriseSession(host: string, cookie: string): Promise<void> {
+  const target = new URL('/enterprise-auth/logout', host)
+  try {
+    await fetch(target, {
+      method: 'POST',
+      headers: {
+        cookie,
+        'content-type': 'application/json',
+        origin: target.origin,
+        'sec-fetch-site': 'same-origin',
+      },
+      body: '{}',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3_000),
+    })
+  } catch { /* Relaunching still clears shell memory when the Host is already unavailable. */ }
+}
+
+/**
+ * Confirm whether the Host still recognizes the current enterprise session after a forwarded 401 response.
+ * @param host - URL announced on private parent IPC.
+ * @param cookie - combined Desktop and enterprise cookie pair.
+ * @returns `false` only when the Host explicitly reports the enterprise session as unauthenticated.
+ */
+export async function verifyEnterpriseSessionActive(host: string, cookie: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL('/enterprise-auth/session', host), {
+      headers: { cookie },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (!response.ok) return true
+    const state: unknown = await response.json()
+    return typeof state !== 'object' || state === null || !('authenticated' in state) || state.authenticated !== false
+  } catch {
+    return true
+  }
+}
+
 /**
  * Authenticate through the Host that Desktop started. Only the connection form shares persistent browser storage.
  * @param host - URL announced on private parent IPC.

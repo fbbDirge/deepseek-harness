@@ -20,6 +20,10 @@ export async function startDemoService({
       if (!session || session.expiresAt <= Date.now()) return send(401, {})
       return send(200, session)
     }
+    if (req.method === 'POST' && req.url === '/api/enterprise/logout') {
+      sessions.delete(req.headers.authorization)
+      return send(200, { ok: true })
+    }
     const grantIssuer = req.url === '/api/enterprise/market/session' ? issueMarketGrant
       : req.url === '/api/enterprise/weknora/session' ? issueWeknoraGrant
       : req.url === '/api/enterprise/gateway/session' ? issueGatewaySession

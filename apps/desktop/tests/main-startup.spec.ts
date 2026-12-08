@@ -1696,6 +1696,19 @@ describe('desktop main startup', () => {
     expect(openEnterpriseLogin).not.toHaveBeenCalled()
   })
 
+  it('relaunches into enterprise login when an access gate is installed live after a non-gated launch', async () => {
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.enterpriseLoginRequired = false
+    harness.hosts[0]!.ready.resolve()
+    await harness.navigated.promise
+    harness.hosts[0]!.options.onEnterpriseLoginRequired?.()
+    expect(harness.app.relaunch).toHaveBeenCalledOnce()
+    expect(harness.app.quit).toHaveBeenCalled()
+  })
+
   it('withholds the workspace, product IPC, and both socket credentials until enterprise login succeeds', async () => {
     const { openEnterpriseLogin } = await import('../src/enterprise-login.ts')
     const verified = Promise.withResolvers<{ cookie: string; expiresAt: number }>()

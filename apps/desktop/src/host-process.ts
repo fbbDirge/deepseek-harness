@@ -51,7 +51,7 @@ interface PlatformSessionEvent {
 type DesktopHostEvent = ReadyEvent | FatalEvent | PlatformSessionEvent | {
   readonly type: 'starting'
   readonly runId: PluginOperationRunId
-} | { readonly type: 'shutdown-complete' } | {
+} | { readonly type: 'shutdown-complete' } | { readonly type: 'enterprise-login-required' } | {
   readonly type: 'file-drag-resource'
   readonly requestId: number
   readonly resource: { readonly path: string; readonly sha256: string; readonly size: number } | null
@@ -103,6 +103,7 @@ function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
     case 'starting':
       return runIdSchema.safeParse(candidate.runId).success
     case 'shutdown-complete':
+    case 'enterprise-login-required':
       return true
     case 'ready':
       return isOwnedHostUrl(candidate.url) && (candidate.enterpriseLoginRequired === undefined || typeof candidate.enterpriseLoginRequired === 'boolean')
@@ -209,6 +210,8 @@ export interface DesktopHostProcessOptions {
   readonly onFailure?: ((error: Error) => void) | undefined
   /** Private credential updates for embedded Platform views. */
   readonly onPlatformSession?: (session: PlatformSession | null) => void
+  /** Triggered when an access gate is installed live after a non-gated launch. */
+  readonly onEnterpriseLoginRequired?: () => void
   /** Diagnostic sink; malformed records are ignored without failing the Host. */
   readonly onPluginOperation?: (record: PluginOperationRecord) => void
   /** Feature exchanges attached before the spawned Host sends its first message. */
@@ -323,6 +326,9 @@ export class DesktopHostProcess {
         })
       }
       else if (message.type === 'platform-session') this.options.onPlatformSession?.(message.session)
+      else if (message.type === 'enterprise-login-required') {
+        if (!this.stopping) this.options.onEnterpriseLoginRequired?.()
+      }
       else if (message.type === 'shutdown-complete') {
         if (this.stopping) this.shutdownCompleted = true
         else this.fail(new Error('dsh desktop host acknowledged an unrequested shutdown'))

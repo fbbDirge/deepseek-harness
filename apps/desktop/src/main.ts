@@ -592,6 +592,7 @@ async function main(): Promise<void> {
         onFailure(error)
       },
       onPlatformSession: (next) => { platformView.setSession(next) },
+      onEnterpriseLoginRequired: () => { restartAtLogin() },
       onPluginOperation(record) {
         operationJournal ??= new OperationJournal(join(app.getPath('userData'), 'plugin-operations'), {
           segmentBytes: 256 * 1024, recordBytes: 4096, queuedBytes: 64 * 1024,

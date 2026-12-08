@@ -177,6 +177,10 @@ async function main(): Promise<void> {
   const injections = ctx.webServer.collectIndexInjections(admission.peer)
   if (!canPublish()) return
   const enterpriseLoginRequired = ctx.get('webAccessGateRequired', false) === true
+  ctx.on('webserver/access-gate-activated', () => {
+    if (!canPublish()) return
+    process.send?.({ type: 'enterprise-login-required' }, (error) => { if (error !== null) console.error(error) })
+  })
   process.send?.({ type: 'ready', url, injections, enterpriseLoginRequired }, (error) => { if (error !== null) console.error(error) })
 }
 

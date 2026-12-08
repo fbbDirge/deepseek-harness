@@ -61,6 +61,12 @@ declare module '@deepseek-ai/cordis' {
      */
     'webserver/entry-exchange'(request: IncomingMessage, response: ServerResponse): true | undefined
     /**
+     * Emitted after an access gate is dynamically installed on a Host that booted without one,
+     * once acknowledged installation responses finish writing.
+     * @mode emit
+     */
+    'webserver/access-gate-activated'(): void
+    /**
      * Admit a matched request synchronously; the first decision wins.
      * @param request - headers, target, transport, and available cancellation state.
      * @param policy - resolved route policy; deny never emits this event.
@@ -532,13 +538,41 @@ export class WebServer extends Service {
     if (!this.accessGateRequired) {
       // Peers admitted before a live install must reconnect under the new policy.
       this.accessGateRequired = true
+      const acknowledged: ServerResponse[] = []
       for (const response of this.activeResponses) {
-        if (!this.installAcknowledgements.has(response)) response.destroy()
+        if (this.installAcknowledgements.has(response)) acknowledged.push(response)
+        else response.destroy()
       }
       this.server?.closeIdleConnections()
       for (const socket of this.upgradedSockets) socket.destroy()
+      this.notifyAccessGateActivated(gate, acknowledged)
     }
     return () => { if (this.accessGate === gate) this.accessGate = undefined }
+  }
+
+  private notifyAccessGateActivated(gate: WebAccessGate, acknowledged: readonly ServerResponse[]): void {
+    const emit = (): void => {
+      if (this.accessGate === gate) this.ctx.emit(this, 'webserver/access-gate-activated')
+    }
+    const pending = new Set(acknowledged.filter(response => !response.writableEnded && !response.destroyed))
+    if (pending.size === 0) {
+      queueMicrotask(emit)
+      return
+    }
+    let fired = false
+    const finish = (): void => {
+      if (fired) return
+      fired = true
+      clearTimeout(fallback)
+      setTimeout(emit, 150).unref()
+    }
+    const fallback = setTimeout(finish, 3000)
+    fallback.unref()
+    for (const response of pending) {
+      const done = (): void => { if (pending.delete(response) && pending.size === 0) finish() }
+      response.once('finish', done)
+      response.once('close', done)
+    }
   }
 
   /** The listening port (the OS-assigned value when config.port is 0), or `undefined` before `listen` binds. */

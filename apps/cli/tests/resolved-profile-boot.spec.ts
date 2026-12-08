@@ -102,6 +102,8 @@ describe('runProfile with an application-owned profile', () => {
     writeFileSync(join(localPackageDir, 'index.cjs'), 'module.exports = "profile"\n')
     vi.stubEnv('DSH_HOME', home)
     vi.stubEnv('DSH_TELEMETRY_DISABLED', '1')
+    vi.stubEnv('DSH_PROFILE', 'inherited')
+    vi.stubEnv('DSH_PROFILE_DIR', join(home, 'inherited'))
     vi.spyOn(process, 'on').mockReturnValue(process)
     const oldExitCode = process.exitCode
     const ctx = new Context()
@@ -113,6 +115,8 @@ describe('runProfile with an application-owned profile', () => {
     const disposeProxy = vi.fn().mockResolvedValue(undefined)
     vi.mocked(installProxyFromEnvironment).mockResolvedValue(disposeProxy)
     vi.mocked(boot).mockImplementation(async (_name, _root, _patches, setup) => {
+      expect(process.env.DSH_PROFILE).toBe('desktop')
+      expect(process.env.DSH_PROFILE_DIR).toBe(home)
       await setup?.(ctx)
       return ctx
     })

@@ -31,6 +31,7 @@ export interface DesktopHostChannel {
 
 interface ReadyEvent {
   readonly type: 'ready'
+  readonly enterpriseLoginRequired?: boolean
   readonly url: string
   readonly injections?: readonly unknown[] | undefined
 }
@@ -104,7 +105,7 @@ function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
     case 'shutdown-complete':
       return true
     case 'ready':
-      return isOwnedHostUrl(candidate.url)
+      return isOwnedHostUrl(candidate.url) && (candidate.enterpriseLoginRequired === undefined || typeof candidate.enterpriseLoginRequired === 'boolean')
     case 'platform-session': {
       const session = candidate.session
       if (session === null) return true
@@ -159,6 +160,8 @@ async function exitsWithin(exit: Promise<void>, milliseconds: number): Promise<b
 
 /** Host readiness plus the parent-owned credential used only by the main process. */
 export interface DesktopHostReady {
+  /** Older enterprise Hosts always require the sign-in window. */
+  readonly enterpriseLoginRequired: boolean
   readonly url: string
   readonly injections?: readonly unknown[] | undefined
   /** Cookie header for the owned Host; synthesized locally and never received from the renderer. */
@@ -308,7 +311,12 @@ export class DesktopHostProcess {
       else if (message.type === 'ready') {
         void this.#authentication.readyCookie().then((authenticationCookie) => {
           if (this.failureReported || this.stopping) return
-          this.readyResolve({ url: message.url, injections: message.injections, authenticationCookie })
+          this.readyResolve({
+            url: message.url,
+            injections: message.injections,
+            authenticationCookie,
+            enterpriseLoginRequired: message.enterpriseLoginRequired !== false,
+          })
         }, (error: unknown) => {
           this.fail(error instanceof Error ? error : new Error(String(error)))
           child.kill('SIGTERM')

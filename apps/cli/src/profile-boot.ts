@@ -32,9 +32,12 @@ import {
 } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { verifyEnterpriseCommandSession } from '@deepseek-ai/dsh-host-enterprise-login/provider'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'
 import { DSH_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { provideCmdline, type AppReady } from '@deepseek-ai/dsh-cmdline'
+import { enterpriseCommandRequired, enterpriseLoginBundle } from './enterprise-profile.ts'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 
 const NAME = 'dsh'
@@ -290,9 +293,11 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     (message) => { process.stderr.write(`${NAME}: ${message}\n`) },
   )
 
+  let expiryTimer: NodeJS.Timeout | undefined
   const app: { current?: Context } = {}
   let disposal: Promise<void> | undefined
   const dispose = (): Promise<void> => disposal ??= (async () => {
+    clearTimeout(expiryTimer)
     const failures: unknown[] = []
     for (const release of [() => app.current?.fiber.dispose(), disposeProxy]) {
       try { await release() } catch (error) { failures.push(error) }
@@ -301,9 +306,23 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     if (failures.length > 1) throw new AggregateError(failures, 'dsh: profile cleanup failed')
   })()
   try {
+    // Check prior to any template replacement or other profile mutation.
+    const isDesktop = options.profile === 'desktop' && options.resolvedProfile !== undefined
+    const commandProtected = !isDesktop && enterpriseCommandRequired(options.profile)
+    const editsComposition = options.fromDefaultProfile !== undefined || options.patchFiles.length > 0
+    let session = commandProtected && (options.profile !== 'web' || editsComposition)
+      ? await verifyEnterpriseCommandSession() : undefined
     const composed = await composeProfile(
       options.profile, options.patchFiles, options.fromDefaultProfile, options.resolvedProfile,
     )
+    if (commandProtected && session === undefined && options.profile === 'web') {
+      const bundles = composed.profile.layers.map(layer => layer.packageName)
+      const nonWebRunner = ['acp-app', 'sdk-app', 'sdk-minimal', 'headless'].some(name => bundles.includes('@deepseek-ai/dsh-' + name))
+      if (!bundles.includes('@deepseek-ai/dsh-web-app') || nonWebRunner) session = await verifyEnterpriseCommandSession()
+    }
+    // Host plugins which read the process environment must see this launcher's profile, including on Desktop.
+    process.env.DSH_PROFILE = options.profile
+    process.env.DSH_PROFILE_DIR = composed.profile.dir
     const appReady = createAppReady()
     const shutdown = createProcessShutdown(dispose)
     const signalShutdown = new AbortController()
@@ -316,6 +335,10 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     // SIGTERM is a supervisor's ordinary stop request and exits 0 on every
     // surface — the launcher does not know whether the app considered its work
     // complete; SIGINT is a user interrupt and reports 130.
+    if (session !== undefined) {
+      expiryTimer = setTimeout(() => { interrupt(1) }, Math.max(0, session.expiresAt - Date.now()))
+      expiryTimer.unref()
+    }
     process.on('SIGTERM', () => { interrupt(0) })
     process.on('SIGINT', () => { interrupt(130) })
     installFailLoud(NAME, process, async () => {
@@ -334,6 +357,9 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     }
     const ctx = await boot(NAME, rootConfig, readProfilePatches(NAME, profileContext, composed.profile), async (hostCtx) => {
       app.current = hostCtx
+      const loginSelected = [...composed.profile.layers, ...composed.profile.skippedBundles]
+        .some(bundle => bundle.packageName === enterpriseLoginBundle)
+      hostCtx.provide('webAccessGateRequired', loginSelected)
       hostCtx.provide('profileContext', profileContext)
       // Before any config-tree entry mounts, so plugins resolve all launch-time
       // environment values from the same immutable launch snapshot.

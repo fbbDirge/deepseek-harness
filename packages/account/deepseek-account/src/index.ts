@@ -749,7 +749,7 @@ export class DeepSeekAccount extends TypertRemoteService {
     const abort = (): void => { code.reject(new PlatformAuthError('expired')) }
     signal.addEventListener('abort', abort, { once: true })
     try {
-      attempt.disposeCallback = this.ctx.on('webserver/request', async (req, res, next) => {
+      attempt.disposeCallback = this.ctx.on('webserver/authorization-callback', async (req, res, next) => {
         let receivedOrigin: URL
         try { receivedOrigin = new URL(`http://${req.headers.host ?? ''}`) }
         catch { await next(); return }

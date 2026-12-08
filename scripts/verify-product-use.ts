@@ -7,10 +7,11 @@ import { JSDOM } from 'jsdom'
 import ts from 'typescript'
 import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
-import { bundlePatchPaths, composeEntries, loadOverlayPatches } from '../packages/boot/app-boot/src/index.ts'
+import { bundlePatchPaths, composeEntries, loadOverlayPatches, readProfileManifest } from '../packages/boot/app-boot/src/index.ts'
 import type { DshBundleManifest } from '../packages/util/package-manifest/src/types.ts'
 import { assertNever } from '../packages/util/values/src/index.ts'
 import { isAgentPresetEntry, isCordisGroupEntry, loadCordisYaml } from './cordis-yaml.ts'
+import { readInstalledProductBundle } from './installed-product-bundle.ts'
 import { PRODUCT_PACKAGE_POLICY, type ProductPackagePolicy } from './product-package-policy.ts'
 import { collectRuntimeLocalSourceSpecifiers, collectRuntimeSourceSpecifiers } from './verify-client-packages.ts'
 
@@ -193,11 +194,21 @@ export function verifyProductUse(
   ]
   if (!isRecord(templates)) throw new Error(`${PROFILE_SOURCE}: PROFILE_TEMPLATES must be a literal object`)
   for (const name of PROFILES) if (!isRecord(templates[name])) failures.push(`${PROFILE_SOURCE}: missing shipped ${name} profile`)
+  const cliDir = resolve(root, 'apps/cli')
+  const cliDependencies = readProfileManifest('verify-product-use', cliDir).dependencies ?? {}
   const layers = (names: readonly string[], reach: Reachability): PatchOptions[][] => names.flatMap((name) => {
-    const pkg = packages.get(name)
-    if (pkg?.bundle === undefined) { failures.push(`${PROFILE_SOURCE}: ${name} must declare dsh.bundle.patch`); return [] }
-    reach.packages.add(pkg.directory)
-    return [bundlePatchPaths(resolve(root, pkg.directory), pkg.bundle).flatMap((path) => {
+    const workspace = packages.get(name)
+    let paths: string[]
+    if (workspace !== undefined) {
+      if (workspace.bundle === undefined) { failures.push(`${PROFILE_SOURCE}: ${name} must declare dsh.bundle.patch`); return [] }
+      reach.packages.add(workspace.directory)
+      paths = bundlePatchPaths(resolve(root, workspace.directory), workspace.bundle)
+    } else {
+      const external = readInstalledProductBundle(cliDir, cliDependencies, name)
+      if (external === undefined) { failures.push(`${PROFILE_SOURCE}: ${name} must be a workspace bundle or a direct CLI runtime dependency`); return [] }
+      paths = external.paths
+    }
+    return [paths.flatMap((path) => {
       configs.add(path)
       return loadOverlayPatches('verify-product-use', path)
     })]

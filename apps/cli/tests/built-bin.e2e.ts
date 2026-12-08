@@ -355,6 +355,25 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, SPAWN_TIMEOUT_MS + 5_000)
 
+  it.each([undefined, 'invalid-enterprise-token'])('rejects non-interactive access in a home using enterprise login without a valid enterprise token (%s)', async (token) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-enterprise-denial-'))
+    try {
+      const web = join(home, 'profiles', 'web')
+      mkdirSync(web, { recursive: true })
+      writeFileSync(join(web, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@wxg-prc-cpg/dsh-enterprise-login'] } } }))
+      const result = await runBuiltBin(['sdk-minimal'], { DSH_HOME: home, DSH_ENTERPRISE_ACCESS_TOKEN: token })
+      expect(result.code).toBe(1)
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toMatch(/企业访问令牌|企业认证失败/u)
+      const reset = await runBuiltBin(['web', '--from-default-profile', 'sdk-minimal'], { DSH_HOME: home, DSH_ENTERPRISE_ACCESS_TOKEN: token })
+      expect(reset.code).toBe(1)
+      expect(reset.stderr).toMatch(/企业访问令牌|企业认证失败/u)
+      expect(readFileSync(join(web, 'package.json'), 'utf8')).toContain('@wxg-prc-cpg/dsh-enterprise-login')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('requires a profile and rejects removed flags', async () => {
     const bare = await runBuiltBin()
     expect(bare.code).toBe(1)

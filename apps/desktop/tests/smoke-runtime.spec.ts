@@ -7,18 +7,28 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
+import * as EnterpriseLogin from '../../../packages/host/enterprise-login/src/index.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { assertOfficeSkillsLoadable, smokeDesktopRuntime } from '../scripts/smoke-runtime.ts'
 import { runtimeFixture } from './runtime-fixture.ts'
 
+type SmokeSubprocess = (_executable: string, _args: string[], _options: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<{
+  stdout: string
+  stderr: string
+}>
+
 const boundary = vi.hoisted(() => ({
+  hostOptions: vi.fn<(options: { environment: NodeJS.ProcessEnv }) => void>(),
   start: vi.fn<() => Promise<{ url: string; injections: []; authenticationCookie: string }>>(),
   stop: vi.fn(async () => {}),
-  run: vi.fn<(_executable: string, _args: string[], _options: { cwd?: string }) => Promise<{ stdout: string; stderr: string }>>(),
+  run: vi.fn<SmokeSubprocess>(),
 }))
 vi.mock('../src/host-process.ts', () => ({
   DesktopHostProcess: class {
+    constructor(_node: string, _root: string, _profile: string, options: { environment: NodeJS.ProcessEnv }) {
+      boundary.hostOptions(options)
+    }
     start = boundary.start
     stop = boundary.stop
   },
@@ -29,17 +39,19 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFile: Object.assign(vi.fn(), { [promisify.custom]: boundary.run }) }
 })
 afterEach(() => {
+  boundary.hostOptions.mockClear()
   boundary.start.mockReset()
   boundary.stop.mockClear()
   boundary.run.mockReset()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 const loadedSkills = [
   { name: 'office', bytes: 1317 },
 ]
 
-it('uses the private readiness Cookie for every packaged runtime HTTP probe', async () => {
+it('validates the packaged runtime with a signed-in desktop session', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-smoke-auth-'))
   const ctx = new Context()
   onTestFinished(async () => {
@@ -59,6 +71,7 @@ it('uses the private readiness Cookie for every packaged runtime HTTP probe', as
   }))
   const secret = Buffer.alloc(32, 7).toString('base64url')
   const cookie = `dsh-desktop-session=${secret}`
+  ctx.provide('webAccessGateRequired', true)
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 }).await()
   await ctx.plugin(Connection).await()
   await ctx.plugin(DesktopAuthentication, { readSecret: () => secret }).await()
@@ -82,7 +95,12 @@ it('uses the private readiness Cookie for every packaged runtime HTTP probe', as
       else response.writeHead(404).end()
     },
   }))
-  boundary.start.mockResolvedValue({ url: ctx.webServer.getOrigin(), injections: [], authenticationCookie: cookie })
+  boundary.start.mockImplementation(async () => {
+    const environment = boundary.hostOptions.mock.calls[0]![0].environment
+    vi.stubEnv('DSH_ENTERPRISE_ORIGINS', environment.DSH_ENTERPRISE_ORIGINS)
+    await ctx.plugin(EnterpriseLogin).await()
+    return { url: ctx.webServer.getOrigin(), injections: [], authenticationCookie: cookie }
+  })
   let smokeHome: string | undefined
   // Only package-manager and Office subprocess work is substituted; HTTP admission is real.
   boundary.run.mockImplementation(async (_executable, args, options) => {
@@ -90,6 +108,13 @@ it('uses the private readiness Cookie for every packaged runtime HTTP probe', as
       const home = args.at(-1)!
       for (const extension of ['docx', 'xlsx', 'pptx']) writeFileSync(join(home, `input.${extension}`), 'fixture')
     } else {
+      const env = options.env!
+      if (!env.DSH_ENTERPRISE_ACCESS_TOKEN) throw new Error('smoke CLI requires an enterprise test token')
+      const verified = await fetch(new URL('/api/enterprise/session', env.DSH_ENTERPRISE_SERVICE_ORIGIN), {
+        headers: { authorization: 'Bearer ' + env.DSH_ENTERPRISE_ACCESS_TOKEN },
+      })
+      expect(verified.ok).toBe(true)
+      await verified.body?.cancel()
       const home = options.cwd
       smokeHome = home
       const installed = join(home, 'profiles', 'desktop', 'node_modules', 'desktop-installed-smoke-plugin')
@@ -110,7 +135,9 @@ it('uses the private readiness Cookie for every packaged runtime HTTP probe', as
     '/desktop-smoke-office/docx', '/desktop-smoke-office/xlsx', '/desktop-smoke-office/pptx',
     '/desktop-smoke-office-operations/docx', '/desktop-smoke-office-operations/xlsx', '/desktop-smoke-office-operations/pptx',
   ])
-  expect(requests.every(request => request.cookie === cookie)).toBe(true)
+  const sessionCookies = requests[0]?.cookie
+  expect(sessionCookies).toContain(cookie + '; dsh-enterprise-session-')
+  expect(requests.every(request => request.cookie === sessionCookies)).toBe(true)
   expect(boundary.stop).toHaveBeenCalledOnce()
   expect(smokeHome).toBeDefined()
   expect(existsSync(smokeHome!)).toBe(false)

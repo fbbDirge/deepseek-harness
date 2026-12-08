@@ -64,6 +64,8 @@ WebServer 事件以发起它的 WebServer 为 Cordis subject。普通监听器�
 
 具名路由可以使用 `resource(request, peer?)` 代替 `handler`，将 Fetch `Request` 映射为 `Response`。准入后仅 `GET` 与 `HEAD` 可到达 resource；其他方法返回带 `Allow: GET, HEAD` 的405，不读取正文。resource 接收准入 Peer（若有）与客户端请求头；URL 将请求目标按占位 origin 解析，客户端 authority 保留在 `host` 中。响应按背压及与 handler 相同的 gzip 规则发送；`HEAD` 不发送正文，断开会中止 `request.signal` 并取消正文。`readResource(request, peer)` 使用显式准入的 Peer 在进程内分发，不检查 Cookie、Host 或 Origin，但解析出的 `deny` 返回403。它遵循 HTTP 匹配顺序，对 handler 或未认领回退返回404，对非 GET/HEAD 读取返回405；HEAD 读取不返回正文。
 
+配置选中企业登录时，启动器在监听端口前设置 `webAccessGateRequired`。运行期间首次注册登录校验会关闭已有连接。移除校验后，该监听器保持锁定，直到重启。启用此要求后，监听器在 `registerAccessGate(gate)` 安装应用的 HTTP 和 WebSocket 校验之前返回 503。应用存在有效登录会话时，尚未结束的外部浏览器 OAuth 授权可通过 `webserver/authorization-callback` 核对回调地址和一次性 state，接收授权结果。其他请求通过应用校验后才会进入路由或普通中间件。启动凭据提供方可在登录过程中处理 `webserver/entry-exchange` 并签发本地操作员 cookie。
+
 HTTP 请求在路由查找前经过 `webserver/request(request, response, next)`。监听器拥有响应或等待 `next()`，请求错误处理器容纳中间件异常。匹配后，HTTP 与 upgrade 路由解析 `auth`，可为固定策略或读取请求事实的同步选择器。默认 `required` 要求存活 Peer；`anonymous` 免凭据；`deny` 不分发，直接返回403。其余策略通过同步 `webserver/authorize(request, policy)` 采用首个决策。无人决策时匿名放行，认证返回503。HTTP 与 upgrade 的准入拒绝响应均携带 `Cache-Control: no-store`。Connection 提供来源检查与有序凭据验证；来源检查同样适用于匿名路由。HTTP handler 接收 `(req, res, peer?)`，upgrade 接收 `(req, socket, head, peer?)`，resource 保留已有 Peer 参数。进程内读取不触发此事件。
 
 已准入的 upgrade 在已注册协议 handler 前经过 `webserver/upgrade(req, socket, head, peer, next)`。waterfall 携带已选定的 Peer，匿名准入可为 `undefined`；被拒绝的请求不会进入。监听器自行处理 Socket，或等待 `next()` 委派。WebServer 等待同步或异步协议 handler，并在中间件或 handler 拒绝时记录日志、销毁该 Socket。Provider 专属 Socket 限制与凭据清理属于监听器，不属于 WebServer 或 Gateway。

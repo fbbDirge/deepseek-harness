@@ -31,6 +31,7 @@ export function AccountMenu({
     if (settingsOpen && !settingsWasOpen.current) void refreshAccount()
     settingsWasOpen.current = settingsOpen
   }, [refreshAccount, settingsOpen])
+  const enterprisePage = document.querySelector<HTMLLinkElement>('link[rel="dsh-enterprise-session"]')?.href
   const account = useAccount(state => state)
   const colorScheme = useTheme(snapshot => snapshot.active.colorScheme)
   const signedIn = account.view?.status === 'credential-stored'
@@ -69,6 +70,7 @@ export function AccountMenu({
       items={[
         { id: 'settings', label: t('settings'), icon: <IconSettingsOutlineRegular size={14} />,
           ...(settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }) },
+        ...(enterprisePage ? [{ id: 'enterprise', label: t('enterpriseSession'), icon: <IconUserOutlineRegular size={14} /> }] : []),
         { id: 'contact', label: t('contactUs'), icon: <IconPaperPlaneOutlineRegular size={14} /> },
         ...(signedIn ? [{ id: 'signout', label: t('signOut'), icon: <LogoutIcon />, disabled: busy }]
           : [{ id: 'signin', label: t('signIn'), icon: <IconUserOutlineRegular size={14} /> }]),
@@ -76,6 +78,7 @@ export function AccountMenu({
       onClose={() => { setOpen(false) }}
       onSelect={(id) => {
         if (id === 'settings') { setOpen(false); trigger.current?.focus(); openSettings() }
+        else if (id === 'enterprise' && enterprisePage) window.location.assign(enterprisePage)
         else if (id === 'contact') { setOpen(false); contactUs() }
         else if (id === 'signin') beginSignIn()
         else void requestSignOut()

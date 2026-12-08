@@ -1,3 +1,8 @@
+vi.mock('../src/enterprise-login.ts', () => ({
+  openEnterpriseLogin: vi.fn(async (_url: string, cookie: string) => ({
+    cookie: cookie + '; dsh-enterprise-session=verified', expiresAt: Date.now() + 86_400_000,
+  })),
+}))
 vi.mock('../src/web-document.ts', () => ({
   serveWebDocument: vi.fn(), forwardWebRequest: vi.fn(), removeLegacyHostCookies: async () => {},
 }))

@@ -174,7 +174,7 @@ describe('MCP OAuth', () => {
       const res = new ServerResponse(req)
       const next = vi.fn(async () => {})
       try {
-        await world.ctx.waterfall(world.ctx.webServer, 'webserver/request', req, res, next)
+        await world.ctx.waterfall(world.ctx.webServer, 'webserver/authorization-callback', req, res, next)
         expect(next).toHaveBeenCalledOnce()
         expect(res.writableEnded).toBe(false)
       } finally { res.destroy(); socket.destroy() }

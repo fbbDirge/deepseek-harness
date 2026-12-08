@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { assertOfficeSkillsLoadable } from '../scripts/smoke-runtime.ts'
 import { DesktopHostProcess } from '../src/host-process.ts'
-import { builtHost, prepareDesktopHome } from './harness.ts'
+import { builtHost, desktopTestEnterprise, prepareDesktopHome } from './harness.ts'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -59,6 +59,7 @@ describe.skipIf(!existsSync(builtHost))('built Desktop Host Office resources', (
     ['an unusable primary runtime path', 'relative-source'],
   ] as const)('starts the Host with %s and the packaged Office skills', async (_label, mode) => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-office-'))
+    const enterprise = await desktopTestEnterprise()
     let host: DesktopHostProcess | undefined
     const failures: Error[] = []
     try {
@@ -71,7 +72,8 @@ describe.skipIf(!existsSync(builtHost))('built Desktop Host Office resources', (
       host = new DesktopHostProcess(process.execPath, project, paths.profile, {
         primaryRuntime, onFailure: (error) => { failures.push(error) },
       })
-      const { url, authenticationCookie: cookie } = await host.start()
+      const { url, authenticationCookie } = await host.start()
+      const cookie = await enterprise.login(url, authenticationCookie)
       const response = await fetch(url, { headers: { cookie }, redirect: 'manual' })
       await response.body?.cancel()
       expect(response.status).toBe(200)
@@ -99,6 +101,7 @@ describe.skipIf(!existsSync(builtHost))('built Desktop Host Office resources', (
       expect(failures).toEqual([])
     } finally {
       await host?.stop()
+      await enterprise.close()
       rmSync(root, { recursive: true, force: true })
     }
   })

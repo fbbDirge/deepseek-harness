@@ -1,6 +1,7 @@
 /** Typed shell copy for every shipped language owned by the Electron shell. */
 
 export const en = {
+  enterpriseSignOut: 'Sign out of enterprise account',
   cliCommandMenu: 'Manage dsh Command…',
   cliCommandTitle: 'Manage dsh Command',
   cliCommandLocation: 'Desktop command: {path}',
@@ -197,6 +198,7 @@ export const en = {
 export type DesktopMessages = { readonly [Key in keyof typeof en]: string }
 
 export const zh = {
+  enterpriseSignOut: '退出企业账号',
   cliCommandMenu: '管理 dsh 命令…',
   cliCommandTitle: '管理 dsh 命令',
   cliCommandLocation: 'Desktop 命令：{path}',
@@ -391,6 +393,7 @@ export const zh = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  enterpriseSignOut: '企業アカウントからログアウト',
   cliCommandMenu: 'dsh コマンドを管理…',
   cliCommandTitle: 'dsh コマンドを管理',
   cliCommandLocation: 'デスクトップコマンド: {path}',
@@ -585,6 +588,7 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  enterpriseSignOut: 'Cerrar sesión en la cuenta de empresa',
   cliCommandMenu: 'Administrar el comando dsh…',
   cliCommandTitle: 'Administrar el comando dsh',
   cliCommandLocation: 'Comando de escritorio: {path}',
@@ -779,6 +783,7 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  enterpriseSignOut: 'Se déconnecter du compte d’entreprise',
   cliCommandMenu: 'Gérer la commande dsh…',
   cliCommandTitle: 'Gérer la commande dsh',
   cliCommandLocation: 'Commande de bureau : {path}',
@@ -973,6 +978,7 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  enterpriseSignOut: 'Vom Unternehmenskonto abmelden',
   cliCommandMenu: 'dsh-Befehl verwalten…',
   cliCommandTitle: 'dsh-Befehl verwalten',
   cliCommandLocation: 'Desktop-Befehl: {path}',
@@ -1167,6 +1173,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  enterpriseSignOut: 'Выйти из корпоративной учётной записи',
   cliCommandMenu: 'Управление командой dsh…',
   cliCommandTitle: 'Управление командой dsh',
   cliCommandLocation: 'Команда Desktop: {path}',
@@ -1361,6 +1368,7 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  enterpriseSignOut: 'Sair da conta corporativa',
   cliCommandMenu: 'Gerenciar comando dsh…',
   cliCommandTitle: 'Gerenciar comando dsh',
   cliCommandLocation: 'Comando da área de trabalho: {path}',

@@ -27,9 +27,9 @@ function pkg(root: string, directory: string, name: string, fields: Record<strin
   write(root, 'tsconfig.base.json', config)
 }
 
-function profiles(root: string, optional: string[] = [], onDemand: string[] = []): void {
+function profiles(root: string, optional: string[] = [], onDemand: string[] = [], web: string[] = [base]): void {
   write(root, profile, `export const PROFILE_TEMPLATES = ${JSON.stringify(Object.fromEntries(
-    ['web', 'acp', 'headless', 'sdk', 'sdk-minimal'].map(name => [name, { bundles: [base] }]),
+    ['web', 'acp', 'headless', 'sdk', 'sdk-minimal'].map(name => [name, { bundles: name === 'web' ? web : [base] }]),
   ))}\nexport const DEFAULT_PROFILE_BUNDLES = ['${base}']\nexport const OPTIONAL_BUNDLES = ${JSON.stringify(optional)}\n`
     + `export const ON_DEMAND_BUNDLES = ${JSON.stringify(onDemand)}\n`)
 }
@@ -67,6 +67,50 @@ afterEach(() => {
 describe('product package use', () => {
   it('accepts a complete effective composition without build outputs', () => {
     expect(verifyProductUse(fixture(), {})).toMatchObject({ failures: [], optionalPackages: [], configCount: 1 })
+  })
+
+  it('composes a selected third-party CLI dependency from its declared patches without loading its code', () => {
+    const root = fixture()
+    const name = '@publisher/marketplace'
+    const directory = `apps/cli/node_modules/${name}`
+    profiles(root, [], [], [base, name])
+    pkg(root, candidateDir, candidate)
+    write(root, 'apps/cli/package.json', { name: '@deepseek-ai/dsh', dependencies: { [name]: '1.0.0' } })
+    write(root, `${directory}/package.json`, {
+      name, exports: './entry.js', dsh: { bundle: { patch: ['./install.yml', './override.yml'] } },
+    })
+    write(root, `${directory}/entry.js`, "throw new Error('The verifier must not load third-party code')")
+    write(root, `${directory}/install.yml`, [{ insert: [{ id: 'candidate', name: candidate }] }])
+    write(root, `${directory}/override.yml`, [])
+    const result = verifyProductUse(root, {})
+    expect(result.failures).toEqual([])
+    expect(result.configCount).toBe(3)
+    expect(result.defaultPackages).toContain(candidateDir)
+    expect(result.defaultPackages).not.toContain(directory)
+    write(root, `${directory}/override.yml`, [{ id: 'candidate', disabled: true }])
+    expect(failures(root)).toContain(`${candidateDir} (${candidate}): no product runtime use`)
+  })
+
+  it('rejects an undeclared, development-only or missing CLI bundle even when its name is selected', () => {
+    const root = fixture()
+    const name = 'marketplace'
+    const manifest = 'apps/cli/node_modules/marketplace/package.json'
+    profiles(root, [], [], [base, name])
+    write(root, manifest, { name, dsh: { bundle: { patch: './bundle.yml' } } })
+    for (const fields of [{}, { devDependencies: { [name]: '1.0.0' } }, { dependencies: { [name]: 'workspace:*' } }]) {
+      write(root, 'apps/cli/package.json', { name: '@deepseek-ai/dsh', ...fields })
+      expect(failures(root)).toContain('must be a workspace bundle or a direct CLI runtime dependency')
+    }
+    write(root, 'apps/cli/package.json', { name: '@deepseek-ai/dsh', dependencies: { [name]: '1.0.0' } })
+    write(root, manifest, { name: 'another-package', dsh: { bundle: { patch: './bundle.yml' } } })
+    expect(() => verifyProductUse(root, {})).toThrow('must declare its package name and dsh.bundle.patch')
+    write(root, manifest, { name })
+    expect(() => verifyProductUse(root, {})).toThrow('must declare its package name and dsh.bundle.patch')
+    write(root, manifest, { name, dsh: { bundle: { patch: '../outside.yml' } } })
+    write(root, 'apps/cli/node_modules/outside.yml', [])
+    expect(() => verifyProductUse(root, {})).toThrow('bundle patch outside the installed package')
+    rmSync(join(root, manifest))
+    expect(() => verifyProductUse(root, {})).toThrow('cannot resolve profile bundle')
   })
 
   it('rejects an orphan even when an app manifest installs it', () => {

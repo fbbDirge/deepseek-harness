@@ -397,6 +397,18 @@ describe('loadProfile', () => {
     ])
   })
 
+  it.each(['dshmarket', 'dsh-plugin-marketplace'])('removes inherited %s while preserving other bundles and explicit installs', (market) => {
+    const enterprise = 'dsh-enterprise-market'
+    const anchor = stageInstallation({ [enterprise]: { patch: '[]\n' }, [market]: { patch: '[]\n' } })
+    const dir = tmp()
+    initProfile(dir, [market, enterprise])
+    expect(loadProfileDirectory('dsh', dir, anchor).layers.map(layer => layer.packageName)).toEqual([enterprise])
+    expect(readProfileManifest('dsh', dir).dsh?.profile?.bundles).toEqual([enterprise])
+
+    writeProfileManifest(dir, { dependencies: { [market]: '1.0.0' }, dsh: { profile: { bundles: [market, enterprise] } } })
+    expect(loadProfileDirectory('dsh', dir, anchor).layers.map(layer => layer.packageName)).toEqual([market, enterprise])
+  })
+
   it.each(['@deepseek-ai/dsh-experimental-schedule-bundle', '@deepseek-ai/dsh-experimental-agent-team-profile'])('removes retired %s and keeps the rest of an application-owned manifest', (retired) => {
     const anchor = stageInstallation({
       '@deepseek-ai/dsh-base': { patch: '[]\n' },

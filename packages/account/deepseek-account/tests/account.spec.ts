@@ -1558,7 +1558,7 @@ it('delegates other callback authorities and paths, and rejects malformed callba
     const res = new ServerResponse(req)
     const next = vi.fn(async () => {})
     try {
-      await f.ctx.waterfall(f.ctx.webServer, 'webserver/request', req, res, next)
+      await f.ctx.waterfall(f.ctx.webServer, 'webserver/authorization-callback', req, res, next)
       if (input.url === 'http://[') {
         expect(res.statusCode).toBe(400)
         expect(res.writableEnded).toBe(true)
@@ -1577,7 +1577,7 @@ it('settles an attempt after its browser callback connection closes during excha
   f.hold()
   const response = Promise.withResolvers<ServerResponse>()
   const serverClosed = Promise.withResolvers<undefined>()
-  const remove = f.ctx.on('webserver/request', async (_req, res, next) => {
+  const remove = f.ctx.on('webserver/authorization-callback', async (_req, res, next) => {
     response.resolve(res)
     res.once('error', () => undefined)
     res.once('close', () => { serverClosed.resolve(undefined) })

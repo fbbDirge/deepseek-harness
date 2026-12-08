@@ -176,7 +176,8 @@ async function main(): Promise<void> {
   const url = `${ctx.webServer.protocol}//127.0.0.1:${String(ctx.webServer.port)}/`
   const injections = ctx.webServer.collectIndexInjections(admission.peer)
   if (!canPublish()) return
-  process.send?.({ type: 'ready', url, injections }, (error) => { if (error !== null) console.error(error) })
+  const enterpriseLoginRequired = ctx.get('webAccessGateRequired', false) === true
+  process.send?.({ type: 'ready', url, injections, enterpriseLoginRequired }, (error) => { if (error !== null) console.error(error) })
 }
 
 if (import.meta.main) {

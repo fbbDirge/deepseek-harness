@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopHostProcess } from '../src/host-process.ts'
 import { desktopClientMetadata } from '../src/client-metadata.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from '../src/welcome-backend.ts'
-import { builtHost, prepareDesktopHome } from './harness.ts'
+import { builtHost, desktopTestEnterprise, prepareDesktopHome } from './harness.ts'
 
 afterEach(() => { vi.unstubAllEnvs() })
 
@@ -75,6 +75,7 @@ async function mockPlatform() {
 describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
   it('persists explicit API keys and browser account login independently across Host restarts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-welcome-'))
+    const enterprise = await desktopTestEnterprise()
     let host: DesktopHostProcess | undefined
     const platform = await mockPlatform()
     try {
@@ -93,7 +94,7 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
         })
         const { url, authenticationCookie } = await host.start()
         hostOrigin = new URL(url).origin
-        backend = connectDesktopWelcome(url, authenticationCookie)
+        backend = connectDesktopWelcome(url, await enterprise.login(url, authenticationCookie))
       }
       const status = async () => backend.read()
       const fingerprint = (): string => createHash('sha256')
@@ -145,6 +146,7 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       await host!.stop(true)
     } finally {
       await host?.stop()
+      await enterprise.close()
       await platform.close()
       rmSync(root, { recursive: true, force: true })
     }

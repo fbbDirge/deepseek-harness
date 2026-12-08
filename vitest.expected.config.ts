@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [tsconfigPaths({ projects: ['./tsconfig.base.json'] }), standardDecoratorPlugin()],
   test: {
     execArgv: vitestExecArgv,
-    setupFiles: ['./scripts/test-proxy-environment.ts'],
+    setupFiles: ['./scripts/test-proxy-environment.ts', './apps/cli/tests/fixtures/setup-enterprise-identity.ts'],
     include: [
       'apps/cli/tests/**/*.expected.e2e.ts',
       'packages/*/*/tests/**/*.expected.e2e.ts',

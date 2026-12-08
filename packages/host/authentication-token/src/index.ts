@@ -1,4 +1,5 @@
 /** Default token authentication, HTTP exchanges, and entry URL contribution. */
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-credentials'
@@ -48,34 +49,40 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       apiPeers.clear()
       await Promise.all([...sockets.values()].map(release => release()))
     }, 'host-authentication-token: API sockets')
+    function exchange(request: IncomingMessage, response: ServerResponse): true | undefined {
+      const facts: ConnectionTrustRequest = request
+      if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return true
+      if (!active) return undefined
+      const url = new URL(request.url ?? '/', 'http://dsh.invalid')
+      if (url.pathname !== '/' || !url.searchParams.has('token')) return undefined
+      auth.authorizeIndex(request, response, webCtx.webServer.protocol === 'https:')
+      return true
+    }
+    webCtx.on('webserver/entry-exchange', (req, res) => {
+      if (new URL(req.url ?? '/', 'http://dsh.invalid').pathname !== CONNECT_PATH) return exchange(req, res)
+      connect(req, res)
+      return true
+    })
     webCtx.on('webserver/request', async (request, response, next) => {
+      if (!exchange(request, response)) await next()
+    })
+    function connect(request: IncomingMessage, response: ServerResponse): void {
       const facts: ConnectionTrustRequest = request
       if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return
-      if (!active) { await next(); return }
-      const url = new URL(request.url ?? '/', 'http://dsh.invalid')
-      if (url.pathname !== '/' || !url.searchParams.has('token')) {
-        await next()
+      if (!active) {
+        response.writeHead(401)
+        response.end('unauthorized')
         return
       }
-      auth.authorizeIndex(request, response, webCtx.webServer.protocol === 'https:')
-    })
+      auth.authorizeConnect(request, response, webCtx.webServer.protocol === 'https:', (interactions) => {
+        const apiPeer = webCtx.connection.createPeer({ principal: { kind: 'owner' }, interactions })
+        apiPeers.set(apiPeer.id, apiPeer)
+        apiPeer.ctx.effect(() => () => { apiPeers.delete(apiPeer.id) }, 'authentication-token: API credential')
+        return apiPeer.id
+      })
+    }
     webCtx.effect(() => webCtx.webServer.register({
-      kind: 'exact', path: CONNECT_PATH, auth: 'anonymous',
-      handler(request, response) {
-        const facts: ConnectionTrustRequest = request
-        if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return
-        if (!active) {
-          response.writeHead(401)
-          response.end('unauthorized')
-          return
-        }
-        auth.authorizeConnect(request, response, webCtx.webServer.protocol === 'https:', (interactions) => {
-          const apiPeer = webCtx.connection.createPeer({ principal: { kind: 'owner' }, interactions })
-          apiPeers.set(apiPeer.id, apiPeer)
-          apiPeer.ctx.effect(() => () => { apiPeers.delete(apiPeer.id) }, 'authentication-token: API credential')
-          return apiPeer.id
-        })
-      },
+      kind: 'exact', path: CONNECT_PATH, auth: 'anonymous', handler: connect,
     }), 'host-authentication-token: API connect')
     webCtx.on('webserver/upgrade', async (request, socket, _head, admittedPeer, next) => {
       if (admittedPeer === undefined) { await next(); return }

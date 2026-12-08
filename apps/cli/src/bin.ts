@@ -7,7 +7,9 @@
 /* v8 ignore file -- built-bin acceptance exercises this self-executing dispatch. */
 
 import { getDshRuntimeVersion, loadLayeredEnv, StartupError } from '@deepseek-ai/dsh-app-boot'
+import { verifyEnterpriseCommandSession, EnterpriseError } from '@deepseek-ai/dsh-host-enterprise-login/provider'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { enterpriseCommandRequired } from './enterprise-profile.ts'
 import { parseDshArgs } from './args.ts'
 import { reportStartupFailure } from './startup-diagnostics.ts'
 import type { RunProfileOptions } from './profile-boot.ts'
@@ -28,6 +30,18 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
   const { manageDesktopProfile, ...profileOptions } = options
   const invocation = parseDshArgs(process.argv.slice(2), version, manageDesktopProfile)
 
+  if (invocation.mode !== 'exit' && invocation.mode !== 'profile' && enterpriseCommandRequired(invocation.profile)) {
+    try {
+      const identity = await verifyEnterpriseCommandSession()
+      setTimeout(() => process.exit(1), Math.max(0, identity.expiresAt - Date.now())).unref()
+    } catch (error) {
+      if (!(error instanceof EnterpriseError)) throw error
+      process.stderr.write(`dsh: ${error.message}\n`)
+      process.exitCode = 1
+      return
+    }
+  }
+
   switch (invocation.mode) {
     case 'exit':
       process.exitCode = invocation.exitCode
@@ -44,6 +58,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
           ...profileOptions,
         })
       } catch (error) {
+        if (error instanceof EnterpriseError) {
+          process.stderr.write(`dsh: ${error.message}\n`)
+          process.exitCode = 1
+          return
+        }
         if (!(error instanceof StartupError)) throw error
         await reportStartupFailure(error, { home: resolveDshHome(), version, profile: invocation.profile })
         process.exit(1)

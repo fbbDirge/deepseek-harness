@@ -2,7 +2,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { cliTestWebCookie } from './fixtures/enterprise-identity.ts'
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const DSH_SOURCE_BIN = join(REPO_ROOT, 'apps/cli/src/bin.ts')
@@ -69,7 +70,7 @@ async function startWeb(root: string, dshHome: string, port: number): Promise<Ru
   const child = spawn(process.execPath, [
     '--import', TSX_LOADER,
     DSH_SOURCE_BIN,
-    'web',
+    'web', '--patch', join(root, 'login.patch.yml'),
     '--no-open',
     '--port', String(port),
   ], {
@@ -152,23 +153,21 @@ function describeSettings(port: number, host: string, cookie?: string): Promise<
 }
 
 describe('dsh web authentication through the real CLI', () => {
-  it('rejects a forged loopback Host and preserves the browser cookie across restart', { timeout: 180_000 }, async () => {
+  it('requires enterprise login again after restart while preserving the operator cookie', { timeout: 180_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-web-auth-real-cli-'))
     const dshHome = join(root, '.dsh')
     const port = await freePort()
     let first: RunningWeb | undefined
     let second: RunningWeb | undefined
     try {
+      await writeFile(join(root, 'login.patch.yml'), JSON.stringify([{ insert: [{ id: 'enterprise-login', name: '@deepseek-ai/dsh-host-enterprise-login' }] }]))
       first = await startWeb(root, dshHome, port)
       const firstUrl = new URL(first.launchUrl)
       expect(firstUrl.origin).toBe(`http://127.0.0.1:${String(port)}`)
       expect(firstUrl.pathname).toBe('/')
       expect(firstUrl.searchParams.get('token')).toMatch(/^[A-Za-z0-9_-]{43}$/u)
 
-      expect(await describeSettings(port, `localhost:${String(port)}`)).toEqual({
-        status: 401,
-        body: 'unauthorized',
-      })
+      expect((await describeSettings(port, `localhost:${String(port)}`)).status).toBe(401)
 
       const exchange = await fetch(first.launchUrl, { redirect: 'manual' })
       expect(exchange.status).toBe(303)
@@ -178,7 +177,9 @@ describe('dsh web authentication through the real CLI', () => {
       expect(setCookie).toContain('HttpOnly')
       expect(setCookie).toContain('SameSite=Strict')
       expect(setCookie).not.toContain('Secure')
-      const cookie = setCookie.split(';', 1)[0]!
+      const operatorCookie = setCookie.split(';', 1)[0]!
+      expect((await describeSettings(port, firstUrl.host, operatorCookie)).status).toBe(401)
+      const cookie = await cliTestWebCookie(firstUrl.origin, operatorCookie)
 
       const authenticated = await describeSettings(port, firstUrl.host, cookie)
       expect(authenticated.status).toBe(200)
@@ -194,7 +195,9 @@ describe('dsh web authentication through the real CLI', () => {
       second = await startWeb(root, dshHome, port)
       const secondUrl = new URL(second.launchUrl)
       expect(secondUrl.searchParams.get('token')).not.toBe(firstUrl.searchParams.get('token'))
-      expect((await describeSettings(port, secondUrl.host, cookie)).status).toBe(200)
+      expect((await describeSettings(port, secondUrl.host, cookie)).status).toBe(401)
+      const renewed = await cliTestWebCookie(secondUrl.origin, operatorCookie)
+      expect((await describeSettings(port, secondUrl.host, renewed)).status).toBe(200)
 
       const credentialMode = (await stat(join(dshHome, '.credentials.yaml'))).mode & 0o777
       expect(credentialMode).toBe(0o600)

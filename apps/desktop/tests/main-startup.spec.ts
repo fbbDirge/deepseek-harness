@@ -1,3 +1,8 @@
+vi.mock('../src/enterprise-login.ts', () => ({
+  openEnterpriseLogin: vi.fn(async (_url: string, cookie: string) => ({
+    cookie: cookie + '; dsh-enterprise-session=verified', expiresAt: Date.now() + 86_400_000,
+  })),
+}))
 import { parsePluginOperationRecord } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 import type { DesktopHostProcessOptions } from '../src/host-process.ts'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
@@ -175,7 +180,8 @@ const harness = await vi.hoisted(async () => {
     readonly ready = deferred()
     readonly exited = deferred()
     readonly stopping = deferred()
-    readonly start = vi.fn(() => { hostStarted.resolve(); return this.ready.promise.then(() => ({ url: this.url, injections: [], authenticationCookie: 'dsh-desktop-session=test-private' })) })
+    enterpriseLoginRequired = true
+    readonly start = vi.fn(() => { hostStarted.resolve(); return this.ready.promise.then(() => ({ url: this.url, injections: [], authenticationCookie: 'dsh-desktop-session=test-private', enterpriseLoginRequired: this.enterpriseLoginRequired })) })
     readonly stop = vi.fn(() => {
       this.stopping.resolve()
       this.ready.reject(new Error('child stopped'))
@@ -882,7 +888,7 @@ describe('desktop main startup', () => {
     const menu = applicationMenuItems()
     const visible = menu.filter(item => item.visible !== false)
     expect(visible.map(item => item.role === 'quit' ? 'quit' : item.label ?? item.type)).toEqual([
-      messages.aboutMenu, 'separator', messages.settingsMenu, 'separator', messages.checkUpdatesMenu,
+      messages.aboutMenu, 'separator', messages.settingsMenu, 'separator', messages.checkUpdatesMenu, messages.enterpriseSignOut,
       ...platform === 'linux' ? [] : [messages.cliCommandMenu],
       'separator', ...packaged ? [] : [messages.reloadPageMenu, messages.restartAppHostMenu],
       messages.toggleDevToolsMenu, 'separator',
@@ -1064,6 +1070,10 @@ describe('desktop main startup', () => {
       expect(harness.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
         message: en.policyLoginRequired, buttons: [en.policyLogin, en.later], cancelId: 1,
       }))
+      harness.prepared.resolve()
+      await harness.hostStarted.promise
+      harness.hosts[0]!.ready.resolve()
+      await harness.navigated.promise
       checks.push(Promise.resolve(invoke(DESKTOP_IPC.updatesOpen, 'app')))
       expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
       expect(testAuth.login).not.toHaveBeenCalled()
@@ -1214,7 +1224,7 @@ describe('desktop main startup', () => {
     await import('../src/main.ts')
     await harness.preparing.promise
     const window = harness.windows[0]!
-    expect(window.urls).toEqual(['dsh-app://app/'])
+    expect(window.urls).toEqual([])
     if (platform === 'darwin') {
       expect(window.options).toMatchObject({ titleBarStyle: 'hiddenInset', vibrancy: 'sidebar', backgroundColor: '#00000000' })
     } else if (platform === 'win32') {
@@ -1281,8 +1291,7 @@ describe('desktop main startup', () => {
   })
 
   it('accepts only theme sources from the owned application main frame', async () => {
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const listener = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.nativeThemeSet)![1]
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
@@ -1385,8 +1394,7 @@ describe('desktop main startup', () => {
 
   it('follows confirmed language and primary document palette without trusting other frames', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const listener = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.windowsAppearance)![1]
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
@@ -1410,7 +1418,7 @@ describe('desktop main startup', () => {
     window.webContents.mainFrame.url = 'dsh-app://unowned/index.html'
     listener(event, 'zh-CN', '#fff', '#000')
     expect(window.setTitleBarOverlay).not.toHaveBeenCalled()
-    expect(harness.menu.setApplicationMenu).toHaveBeenCalledTimes(3)
+    expect(harness.menu.setApplicationMenu).toHaveBeenCalledTimes(4)
   })
 
   it('retains cached Chinese for a Host startup crash after the loading page reports English', async () => {
@@ -1438,8 +1446,7 @@ describe('desktop main startup', () => {
 
   it('maps Windows caption menus to localized native commands and rejects foreign popup requests', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
     const appearance = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.windowsAppearance)![1]
@@ -1452,7 +1459,7 @@ describe('desktop main startup', () => {
     expect(() => handler(event, 'application', NaN, 34)).toThrow('invalid popup request')
     const application = handler(event, 'application', 48, 34)
     expect(harness.menu.buildFromTemplate.mock.lastCall![0].map(item => item.label ?? item.type)).toEqual([
-      '关于 DeepSeek Harness', 'separator', '设置…', 'separator', '检查更新…', '管理 dsh 命令…', 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
+      '关于 DeepSeek Harness', 'separator', '设置…', 'separator', '检查更新…', '退出企业账号', '管理 dsh 命令…', 'separator', zh.toggleDevToolsMenu, 'separator', '退出',
     ])
     expect(harness.popup.mock.lastCall![0]).toMatchObject({ window, x: 48, y: 34 })
     expect(harness.popup.mock.lastCall![0].callback).toBeTypeOf('function')
@@ -1596,7 +1603,7 @@ describe('desktop main startup', () => {
     harness.hosts[0]!.url = `${protocol}//127.0.0.1:3080/`
     harness.hosts[0]!.ready.resolve()
     await Promise.resolve(invoke(DESKTOP_IPC.boot))
-    expect(harness.connectWelcome).toHaveBeenCalledWith(`${protocol}//127.0.0.1:3080/`, 'dsh-desktop-session=test-private')
+    expect(harness.connectWelcome).toHaveBeenCalledWith(`${protocol}//127.0.0.1:3080/`, 'dsh-desktop-session=test-private; dsh-enterprise-session=verified')
     expect(harness.removeLegacyHostCookies).toHaveBeenCalledWith(harness.hostCookies, `${protocol}//127.0.0.1:3080/`)
     const handler = harness.socketHeaders.mock.calls[0]![1] as (
       details: { url: string; webContentsId: number; requestHeaders: Record<string, string> },
@@ -1607,7 +1614,7 @@ describe('desktop main startup', () => {
     const details = { url: `${socketProtocol}//127.0.0.1:3080/api/remote.mux`, webContentsId: 42, requestHeaders: { Origin: 'dsh-app://app' } }
     handler(details, callback)
     expect(callback).toHaveBeenLastCalledWith({ requestHeaders: {
-      origin: `${protocol}//127.0.0.1:3080`, cookie: 'dsh-desktop-session=test-private', 'sec-fetch-site': 'same-origin',
+      origin: `${protocol}//127.0.0.1:3080`, cookie: 'dsh-desktop-session=test-private; dsh-enterprise-session=verified', 'sec-fetch-site': 'same-origin',
     } })
     handler({ ...details, requestHeaders: { Origin: 'https://other.example' } }, callback)
     expect(callback).toHaveBeenLastCalledWith({ cancel: true })
@@ -1644,8 +1651,7 @@ describe('desktop main startup', () => {
   })
 
   it('enlarges only an active onboarding window and keeps its size after completion', async () => {
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const listener = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.onboardingActive)![1]
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
@@ -1666,8 +1672,7 @@ describe('desktop main startup', () => {
   })
 
   it('registers the window-owned directory picker during startup and rejects foreign callers', async () => {
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const handler = harness.handlers.get(DESKTOP_IPC.directoryPick) as (event: IpcMainInvokeEvent) => Promise<string | null>
     expect(handler).toBeTypeOf('function')
@@ -1679,16 +1684,62 @@ describe('desktop main startup', () => {
     await expect(handler(event)).rejects.toThrow('unowned renderer')
   })
 
+  it('starts with the private Host credential when the profile has no enterprise login plugin', async () => {
+    const { openEnterpriseLogin } = await import('../src/enterprise-login.ts')
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.enterpriseLoginRequired = false
+    harness.hosts[0]!.ready.resolve()
+    await vi.waitFor(() => { expect(harness.connectWelcome).toHaveBeenCalledWith('http://127.0.0.1:3080/', 'dsh-desktop-session=test-private') })
+    expect(openEnterpriseLogin).not.toHaveBeenCalled()
+  })
+
+  it('withholds the workspace, product IPC, and both socket credentials until enterprise login succeeds', async () => {
+    const { openEnterpriseLogin } = await import('../src/enterprise-login.ts')
+    const verified = Promise.withResolvers<{ cookie: string; expiresAt: number }>()
+    vi.mocked(openEnterpriseLogin).mockReturnValueOnce(verified.promise)
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.ready.resolve()
+    await vi.waitFor(() => { expect(openEnterpriseLogin).toHaveBeenCalledOnce() })
+    const window = harness.windows[0]!
+    const handler = harness.protocolHandle.mock.calls[0]![1]
+    for (const path of ['/', '/assets/entry.js', '/api/remote.mux']) {
+      expect((await handler(new Request('dsh-app://app' + path))).status).toBe(401)
+    }
+    expect(harness.connectWelcome).not.toHaveBeenCalled()
+    expect(window.urls).toEqual([])
+    await expect(Promise.resolve(invoke(DESKTOP_IPC.directoryPick, 'app'))).rejects.toThrow()
+    const rewrite = harness.socketHeaders.mock.calls[0]![1] as (
+      details: { url: string; webContentsId: number; requestHeaders: Record<string, string> },
+      callback: (result: unknown) => void,
+    ) => void
+    const callback = vi.fn()
+    const request = { url: 'ws://127.0.0.1:3080/api/remote.mux', webContentsId: 42, requestHeaders: { Origin: 'dsh-app://app' } }
+    rewrite(request, callback)
+    expect(callback).toHaveBeenCalledWith({})
+    verified.resolve({ cookie: 'dsh-desktop-session=owned; dsh-enterprise-session=verified', expiresAt: Date.now() + 60_000 })
+    await harness.navigated.promise
+    expect(harness.connectWelcome).toHaveBeenCalledWith('http://127.0.0.1:3080/', 'dsh-desktop-session=owned; dsh-enterprise-session=verified')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect((await handler(new Request('dsh-app://app/'))).status).toBe(401)
+    expect(harness.app.relaunch).toHaveBeenCalledOnce()
+  })
+
   it('holds boot injections until the Host is ready and rejects foreign boot callers', async () => {
     await import('../src/main.ts')
     await harness.preparing.promise
     const handler = harness.handlers.get(DESKTOP_IPC.boot)!
     await expect(handler({ senderFrame: { url: 'https://other.example/' } })).rejects.toThrow('unowned renderer')
     let settled = false
-    const boot = Promise.resolve(handler({ senderFrame: { url: 'dsh-app://app/' } })).then((value) => { settled = true; return value })
+    const boot = Promise.resolve(invoke(DESKTOP_IPC.boot)).then((value) => { settled = true; return value })
     await Promise.resolve()
     expect(settled).toBe(false)
-    expect(harness.windows[0]!.urls).toEqual(['dsh-app://app/'])
+    expect(harness.windows[0]!.urls).toEqual([])
     harness.prepared.resolve()
     await harness.hostStarted.promise
     expect(settled).toBe(false)
@@ -2829,8 +2880,7 @@ describe('desktop main startup', () => {
   })
 
   it('accepts Web fatal reports only from the primary application frame', async () => {
-    await import('../src/main.ts')
-    await harness.preparing.promise
+    await readyForUpdate()
     const window = harness.windows[0]!
     const frame = { url: 'dsh-app://app/' }
     Object.assign(window.webContents, { mainFrame: frame })
@@ -2844,7 +2894,7 @@ describe('desktop main startup', () => {
     await harness.dialogShown.promise
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).detail).toContain('client mount failed')
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).detail).toContain(join(harness.app.getPath('logs'), 'crash-test.log'))
-    expect(writeCrashReport).toHaveBeenCalledWith(harness.app.getPath('logs'), expect.objectContaining({ source: 'web-boot', phase: 'startup' }))
+    expect(writeCrashReport).toHaveBeenCalledWith(harness.app.getPath('logs'), expect.objectContaining({ source: 'web-boot', phase: 'running' }))
     expect(window.urls).toEqual(['dsh-app://app/'])
   })
 
@@ -2868,7 +2918,7 @@ describe('desktop main startup', () => {
     await harness.dialogShown.promise
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).detail).toContain('runtime resources missing')
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).buttons).toEqual(['Exit', 'Restart', 'Disable third-party plugins, back up profile patch, and restart', 'Get diagnostic report'])
-    expect(harness.windows[0]!.urls).toEqual(['dsh-app://app/'])
+    expect(harness.windows[0]!.urls).toEqual([])
   })
 
   it.each(['preload', 'renderer'])('retains the document after a fatal %s failure and reports only the first error', async (kind) => {
@@ -2882,7 +2932,7 @@ describe('desktop main startup', () => {
     await harness.dialogShown.promise
     expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).detail).not.toContain('secondary failure')
-    expect(window.urls).toEqual(['dsh-app://app/'])
+    expect(window.urls).toEqual([])
   })
 
   it('ignores clean renderer exits and exits of a destroyed window', async () => {
@@ -2923,10 +2973,14 @@ describe('desktop main startup', () => {
     harness.dialog.showMessageBox.mockImplementation(() => { shown.resolve(undefined); return new Promise(() => {}) })
     vi.spyOn(harness.FakeWindow.prototype, 'loadURL').mockRejectedValueOnce(new Error('document missing'))
     await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.ready.resolve()
     await shown.promise
     expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
     expect((harness.dialog.showMessageBox.mock.calls[0]![0] as MessageBoxOptions).detail).toContain('document missing')
-    expect(harness.hosts).toHaveLength(0)
+    expect(harness.hosts).toHaveLength(1)
   })
 
   it('writes operation history under the instance userData instead of the shared logs directory', async () => {
@@ -3135,14 +3189,14 @@ describe('desktop main startup', () => {
     const window = harness.windows[0]!
     expect(window.options.show).toBe(false)
     expect(window.show).not.toHaveBeenCalled()
-    expect(window.urls).toEqual(['dsh-app://app/'])
+    expect(window.urls).toEqual([])
     expect(harness.hosts).toHaveLength(0)
     const retry = invoke(DESKTOP_IPC.boot)
     const secondRetry = invoke(DESKTOP_IPC.boot)
     harness.prepared.resolve()
     await harness.hostStarted.promise
     expect(harness.hosts).toHaveLength(1)
-    expect(window.urls).toEqual(['dsh-app://app/'])
+    expect(window.urls).toEqual([])
     harness.hosts[0]!.ready.resolve()
     await Promise.all([retry, secondRetry, harness.navigated.promise])
     expect(harness.applyRelease).toHaveBeenCalledTimes(1)
@@ -3206,7 +3260,7 @@ describe('desktop main startup', () => {
     first.exited.resolve()
     first.ready.reject(new Error('plugin composition failed'))
     await harness.dialogShown.promise
-    expect(harness.windows[0]!.urls).toEqual(['dsh-app://app/'])
+    expect(harness.windows[0]!.urls).toEqual([])
     expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
     expect(harness.handlers.has('dsh-desktop:backend-retry')).toBe(false)
     expect(harness.hosts).toHaveLength(1)
@@ -3250,7 +3304,7 @@ describe('desktop main startup', () => {
     host.exited.resolve()
     await harness.quitCompleted.promise
     expect(host.stop).toHaveBeenCalledTimes(1)
-    expect(window.urls).toEqual(['dsh-app://app/'])
+    expect(window.urls).toEqual([])
     expect(harness.windows).toHaveLength(1)
   })
 })

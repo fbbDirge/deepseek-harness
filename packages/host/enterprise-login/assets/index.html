@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>平台与应用 · DSH</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame mast-inner">
+      <span class="brand" lang="en">DSH</span><span class="product-name">企业工作台</span>
+    </div>
+  </header>
+  <main class="frame">
+    <h1 id="page-title" tabindex="-1">平台与应用</h1>
+    <noscript>请启用 JavaScript 以连接企业并登录。</noscript>
+    <div class="layout">
+      <section aria-labelledby="current-label">
+        <div class="section-heading">
+          <h2 id="current-label">当前租户</h2>
+          <span class="status" id="tenant-status" role="status">待解析</span>
+        </div>
+        <div class="card tenant-card">
+          <div class="tenant-overview">
+            <span class="tenant-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 20.5h19M5 20V4.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1V20m0-11h3.5a1 1 0 0 1 1 1V20M8.5 7.5h3m-3 3.5h3m-3 3.5h3"/></svg>
+            </span>
+            <div class="tenant-text"><strong id="tenant-name">尚未选择企业</strong><p id="tenant-code">企业编码 —</p></div>
+          </div>
+          <dl id="tenant-details" hidden>
+            <div><dt>服务域名</dt><dd id="tenant-origin"></dd></div>
+            <div><dt>应用编码</dt><dd id="tenant-app"></dd></div>
+          </dl>
+        </div>
+      </section>
+      <section aria-labelledby="panel-title">
+        <div class="section-heading"><h2 id="panel-title">企业连接</h2></div>
+        <div class="card form-card">
+          <form id="connection" novalidate>
+            <label for="enterprise-code">企业编码</label>
+            <div class="resolve-field">
+              <input id="enterprise-code" name="enterpriseCode" placeholder="请输入企业编码" spellcheck="false" autocomplete="off" maxlength="128" required>
+              <button id="resolve" type="submit" disabled>解析</button>
+            </div>
+            <details id="advanced">
+              <summary>高级配置<span aria-hidden="true" class="caret"></span></summary>
+              <div class="field">
+                <label for="domain">自定义服务地址</label>
+                <input id="domain" name="domain" aria-describedby="endpoint-preview" placeholder="例如 auth.example.com" inputmode="url" spellcheck="false" autocomplete="off" maxlength="2048">
+                <p class="hint" id="endpoint-preview">填写服务域名后，DSH 会自动补全登录接口路径。</p>
+              </div>
+              <div class="field">
+                <label for="app-code">应用编码 <span class="optional">选填</span></label>
+                <input id="app-code" name="appCode" placeholder="使用企业默认应用" autocomplete="off" spellcheck="false" maxlength="128">
+              </div>
+            </details>
+            <div class="actions">
+              <button class="secondary" type="button" id="cancel" disabled>取消</button>
+              <button class="primary" type="button" id="continue" disabled>保存并去登录</button>
+            </div>
+          </form>
+          <form id="credentials" hidden>
+            <div class="field">
+              <label for="account">企业账号</label>
+              <input id="account" name="username" maxlength="320" autocomplete="username" placeholder="请输入企业账号" required>
+            </div>
+            <div class="field">
+              <label for="password">密码</label>
+              <input id="password" name="password" maxlength="4096" type="password" autocomplete="current-password" placeholder="请输入登录密码" required>
+            </div>
+            <div class="actions">
+              <button type="button" class="secondary" id="back">返回配置</button>
+              <button type="submit" class="primary" id="login">登录 DSH</button>
+            </div>
+          </form>
+          <div id="signed-in" hidden>
+            <p class="session-message">已登录企业工作台。</p>
+            <div class="actions">
+              <button type="button" class="secondary" id="logout">退出登录</button>
+              <a class="primary" href="../">进入 DSH</a>
+            </div>
+          </div>
+          <p id="notice" role="alert" hidden></p>
+        </div>
+        <button type="button" class="clear" id="clear" hidden>清空本地配置</button>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

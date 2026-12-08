@@ -191,7 +191,7 @@ export class McpOAuthAuthorization {
       attempt.removeCallback = this.ctx.effect(() => {
         // The authorization server's redirect is a cross-site navigation, which route admission refuses,
         // so the callback answers before route selection and only for the redirect URI's own authority and path.
-        const remove = this.ctx.on('webserver/request', async (req, res, next) => {
+        const remove = this.ctx.on('webserver/authorization-callback', async (req, res, next) => {
           let received: URL
           try { received = new URL(req.url ?? '/', `${redirect.protocol}//${req.headers.host ?? ''}`) }
           catch { await next(); return }

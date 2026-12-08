@@ -74,6 +74,25 @@ describe('default product isolation', () => {
     })
   })
 
+  it('checks an external default bundle’s effective Web patch and dependencies without scanning its Node sources', () => {
+    const root = fixture()
+    const name = 'third-party-marketplace'
+    const directory = `apps/cli/node_modules/${name}`
+    write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}', '${name}'] } }
+      export const DEFAULT_PROFILE_BUNDLES = ['${base}']`)
+    manifest(root, 'apps/cli/package.json', { dependencies: { [name]: '1.0.0' } })
+    write(root, `${directory}/package.json`, { name, dsh: { bundle: { patch: './bundle.yml' } } })
+    write(root, `${directory}/src/index.js`, `import '${experimental}'`)
+    write(root, `${directory}/bundle.yml`, [{ insert: [{ name }] }])
+    expect(verifyDefaultProductIsolation(root)).toMatchObject({ failures: [], webPluginCount: 2 })
+    write(root, `${directory}/bundle.yml`, [{ insert: [{ name: experimental }] }])
+    expect(verifyDefaultProductIsolation(root).failures.join('\n')).toContain(`${profile} -> ${experimental}`)
+    manifest(root, `${directory}/package.json`, { dependencies: { [experimental]: '1.0.0' } })
+    expect(verifyDefaultProductIsolation(root).failures.join('\n')).toContain(`${name} dependencies -> ${experimental}`)
+    manifest(root, 'apps/cli/package.json', { dependencies: {}, devDependencies: { [name]: '1.0.0' } })
+    expect(verifyDefaultProductIsolation(root).failures).toContain(`${profile}: default Web bundle layers are incomplete`)
+  })
+
   it.each(['@deepseek-ai/libreoffice-kit'])(
     'accepts independently published %s but rejects unknown workspace packages', (name) => {
       const root = fixture()

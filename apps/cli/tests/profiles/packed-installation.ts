@@ -1,3 +1,4 @@
+import { cliTestIdentityEnvironment } from '../fixtures/enterprise-identity.ts'
 /** Pack and install a source-independent product for idle Web-profile integration tests. */
 import { createRequire } from 'node:module'
 import { existsSync, globSync } from 'node:fs'
@@ -88,7 +89,7 @@ export async function createPackedInstallation(temporaryPrefix: string, extraPac
   const environment: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => (
     !/KEY|SECRET|TOKEN|PASSWORD/.test(key) && key !== 'NODE_OPTIONS' && key !== 'NODE_PATH'
   )))
-  Object.assign(environment, {
+  Object.assign(environment, cliTestIdentityEnvironment(), {
     DSH_HOME: home,
     DSH_AGENTS_HOME: join(temporary, 'agents'),
     DSH_TELEMETRY_DISABLED: '1',

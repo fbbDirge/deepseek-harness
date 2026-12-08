@@ -18,7 +18,8 @@
     "label": "检查更新…"
   },
   {
-    "label": "管理 dsh 命令…"
+    "label": "管理 dsh 命令…",
+    "enabled": false
   },
   {
     "type": "separator"

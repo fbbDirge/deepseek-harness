@@ -20,6 +20,7 @@ import {
   collectRuntimeSourceSpecifiers,
 } from './verify-client-packages.ts'
 
+import { readInstalledProductBundle } from './installed-product-bundle.ts'
 import { isExperimentalPackageName } from './experimental-package-policy.ts'
 // The independently published entry package owns platform-engine dependencies.
 const EXTERNAL_KIT_PACKAGES = new Set(['@deepseek-ai/libreoffice-kit'])
@@ -241,18 +242,32 @@ export function verifyDefaultProductIsolation(root: string): ProductIsolationRes
     if (path.startsWith('apps/') || path === 'python/sdk-runtime') add(pkg, path)
   }
   if (selection !== undefined) {
-    for (const name of selection.packages) {
+    const defaultPatches = new Map<string, string[]>()
+    for (const name of new Set(selection.packages)) {
       reference(name, PROFILE_SOURCE)
-      if (packages.get(name)?.manifest.dsh?.bundle?.patch === undefined) {
-        failures.push(`${PROFILE_SOURCE}: default bundle ${name} must declare dsh.bundle.patch`)
-      }
       if (optionalBundles.has(name)) failures.push(`${PROFILE_SOURCE}: optional bundle ${name} must not be a default bundle`)
+      const pkg = packages.get(name)
+      if (pkg?.manifest.dsh?.bundle !== undefined) {
+        defaultPatches.set(name, bundlePatchPaths(pkg.directory, pkg.manifest.dsh.bundle))
+        continue
+      }
+      const installed = pkg === undefined && cli !== undefined
+        ? readInstalledProductBundle(cli.directory, cli.manifest.dependencies ?? {}, name) : undefined
+      if (installed === undefined) {
+        failures.push(`${PROFILE_SOURCE}: default bundle ${name} must declare dsh.bundle.patch`)
+        continue
+      }
+      defaultPatches.set(name, installed.paths)
+      for (const file of installed.paths) scanConfig(file)
+      for (const section of RUNTIME_SECTIONS) {
+        for (const [target, range] of Object.entries(installed.manifest[section] ?? {})) {
+          dependency(target, range, installed, `${name} ${section}`)
+        }
+      }
     }
     const webLayers = selection.webBundles.flatMap((name) => {
-      const pkg = packages.get(name)
-      const bundle = pkg?.manifest.dsh?.bundle
-      if (pkg === undefined || bundle === undefined) return []
-      return [bundlePatchPaths(pkg.directory, bundle).flatMap(file => loadOverlayPatches('verify-default-product-isolation', file))]
+      const paths = defaultPatches.get(name)
+      return paths === undefined ? [] : [paths.flatMap(file => loadOverlayPatches('verify-default-product-isolation', file))]
     })
     if (webLayers.length !== selection.webBundles.length) {
       failures.push(`${PROFILE_SOURCE}: default Web bundle layers are incomplete`)
@@ -366,7 +381,7 @@ function profilePackages(source: string): { packages: string[]; webBundles: stri
   const literals = (node: ts.Node, path: string[]): void => {
     if (ts.isStringLiteralLike(node)) {
       if (path[0] === 'OPTIONAL_BUNDLES') optionalBundles.push(node.text)
-      else if (node.text.startsWith('@')) packages.push(node.text)
+      else packages.push(node.text)
       if (path.join('.') === 'PROFILE_TEMPLATES.web.bundles') webBundles.push(node.text)
     } else if (ts.isArrayLiteralExpression(node)) node.elements.forEach((child) => { literals(child, path) })
     else if (ts.isObjectLiteralExpression(node)) node.properties.forEach((child) => { literals(child, path) })

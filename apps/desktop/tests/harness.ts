@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { vi } from 'vitest'
+import { startDemoService } from '../../../packages/host/enterprise-login/tests/demo-service.mjs'
 import { DesktopProjectManager } from '../src/project-manager.ts'
 import { resolveDesktopPaths, type DesktopPaths } from '../src/paths.ts'
 import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
@@ -51,4 +52,14 @@ export async function prepareDesktopHome(root: string): Promise<{ home: string; 
   const paths = resolveDesktopPaths(home)
   await new DesktopProjectManager(paths, { dsh: project }).applyRelease()
   return { home, project, paths }
+}
+
+/**
+ * Start a loopback identity service for built Desktop Host tests; each Host restart requires a fresh login.
+ * @returns test login and identity service cleanup operations.
+ */
+export async function desktopTestEnterprise() {
+  const demo = await startDemoService()
+  vi.stubEnv('DSH_ENTERPRISE_ORIGINS', demo.origin)
+  return { close: demo.close, login: demo.hostCookie }
 }

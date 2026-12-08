@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/host/enterprise-login/README.md
+/:
+  en: fbcae9699e0049a7
+  zh: c47ad74a18c5d490
+/dsh-enterprise-sign-in:
+  en: 90c15cbb0fbb9164
+  zh: 7532dbc666305537
+/dsh-enterprise-sign-in/summary:
+  en: 1246b78d9006ba27
+  zh: 81a07ae3c12ec54a
+/dsh-enterprise-sign-in/try-locally:
+  en: 38a0e7fe583c47d4
+  zh: 766a35b22aa5208f
+/dsh-enterprise-sign-in/enterprise-service:
+  en: 58f4bc80b632869e
+  zh: ae77b066f1febdfe
+/dsh-enterprise-sign-in/enterprise-plugin-market:
+  en: e4ebc940080af27b
+  zh: 8498bade49818dd4
+/dsh-enterprise-sign-in/model-experience:
+  en: 2de35c41082cc1af
+  zh: 805a1a670da9370f
+/dsh-enterprise-sign-in/model-experience/kv-cache-effect:
+  en: c3f147bd82c58970
+  zh: 309de12084b3851d
+/dsh-enterprise-sign-in/known-limitations-and-deferred-work:
+  en: ab55a57822d9e269
+  zh: d813c281a10b1d29

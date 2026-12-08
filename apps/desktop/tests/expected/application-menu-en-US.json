@@ -18,7 +18,8 @@
     "label": "Check for Updates…"
   },
   {
-    "label": "Manage dsh Command…"
+    "label": "Manage dsh Command…",
+    "enabled": false
   },
   {
     "type": "separator"

@@ -707,15 +707,19 @@ function normalizeShippedProfile(name: string, dir: string, manifest: ProfileMan
   return normalized
 }
 
-/**
- * Remove {@link RETIRED_BUNDLES} from a profile's bundle list, writing the
- * manifest back only when it listed one.
- */
-function dropRetiredBundles(dir: string, manifest: ProfileManifest): ProfileManifest {
+/** Migrate bundled selections carried forward from an earlier installation. */
+function migrateShippedBundles(dir: string, manifest: ProfileManifest): ProfileManifest {
   const bundles = manifest.dsh?.profile?.bundles ?? []
-  const kept = bundles.filter(bundle => !RETIRED_BUNDLES.has(bundle))
-  if (kept.length === bundles.length) return manifest
-  const normalized = withBundles(manifest, kept)
+  const next = bundles.filter((bundle) => {
+    if (RETIRED_BUNDLES.has(bundle)) return false
+    // These community markets used to be installation-owned. An explicit dependency is a user install.
+    if (bundle === 'dshmarket' || bundle === 'dsh-plugin-marketplace') {
+      return Object.hasOwn(manifest.dependencies ?? {}, bundle)
+    }
+    return true
+  })
+  if (next.length === bundles.length) return manifest
+  const normalized = withBundles(manifest, next)
   writeProfileManifest(dir, normalized)
   return normalized
 }
@@ -783,7 +787,7 @@ export function loadProfileDirectory(
   installAnchor: string,
   options: { userLayer?: boolean } = {},
 ): Profile {
-  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
+  const manifest = migrateShippedBundles(dir, readProfileManifest(binName, dir))
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []

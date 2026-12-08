@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { readPrimaryRuntime, workspaceDependencyPaths } from '../../../packages/skill/tool-workspace-dependencies/src/index.ts'
+import { startDemoService } from '../../../packages/host/enterprise-login/tests/demo-service.mjs'
 import { DesktopHostProcess } from '../src/host-process.ts'
 import { createPluginProfile } from '../src/project-manager.ts'
 import type { DesktopRuntimeDescriptor } from '../src/runtime-tree.ts'
@@ -40,7 +41,7 @@ export async function smokeDesktopRuntime(
 ): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'dsh-desktop-smoke-'))
   const profile = join(home, 'profiles', 'desktop')
-  const hostEnvironment = {
+  const hostEnvironment: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(environment).filter(([name]) => !/^(?:npm|pnpm|corepack)_/iu.test(name))),
     DSH_HOME: home, HOME: home, USERPROFILE: home,
     XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_STATE_HOME: home,
@@ -48,12 +49,18 @@ export async function smokeDesktopRuntime(
     npm_config_userconfig: join(home, 'npmrc'), npm_config_globalconfig: join(home, 'npmrc'),
     npm_config_store_dir: join(home, 'store'), npm_config_enable_global_virtual_store: 'false',
   }
-  const host = new DesktopHostProcess(node, root, profile, {
-    environment: hostEnvironment, primaryRuntime: join(resourcesRuntime, 'primary-runtime'),
-    packageManager: { pnpm: join(resourcesRuntime, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs'), nodeBin: join(resourcesRuntime, 'bin') },
-  })
+  let host: DesktopHostProcess | undefined
+  let identity: Awaited<ReturnType<typeof startDemoService>> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
+    identity = await startDemoService()
+    hostEnvironment.DSH_ENTERPRISE_ORIGINS = identity.origin
+    host = new DesktopHostProcess(node, root, profile, {
+      environment: hostEnvironment, primaryRuntime: join(resourcesRuntime, 'primary-runtime'),
+      packageManager: { pnpm: join(resourcesRuntime, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs'), nodeBin: join(resourcesRuntime, 'bin') },
+    })
+    const cliEnvironment = { ...hostEnvironment, DSH_ENTERPRISE_SERVICE_ORIGIN: identity.origin,
+      DSH_ENTERPRISE_ACCESS_TOKEN: await identity.cliToken(), ELECTRON_RUN_AS_NODE: '1' }
     writeFileSync(join(home, 'npmrc'), '')
     createPluginProfile(profile)
     const pluginName = 'desktop-runtime-smoke-plugin'
@@ -76,7 +83,7 @@ export function apply(ctx) {
     const cli = join(root, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
     const runCli = (args: string[]) => promisify(execFile)(node,
       ['--expose-internals', cli, 'plugin', '--profile', 'desktop', ...args],
-      { cwd: home, env: { ...hostEnvironment, ELECTRON_RUN_AS_NODE: '1' }, timeout: 120_000, windowsHide: true })
+      { cwd: home, env: cliEnvironment, timeout: 120_000, windowsHide: true })
     await runCli(['add', `file:${installedPlugin}`, '--offline', '--ignore-scripts'])
     const installedEntry = join(profile, 'node_modules', installedName, 'index.js')
     if (readFileSync(installedEntry, 'utf8') !== readFileSync(join(installedPlugin, 'index.js'), 'utf8')) {
@@ -186,13 +193,15 @@ export function apply(ctx) {
       timer = setTimeout(() => { reject(new Error('desktop runtime: Host readiness exceeded 120 seconds')) }, 120_000)
     })])
     clearTimeout(timer)
-    const cookie = ready.authenticationCookie
-    const response = await fetch(new URL('/', ready.url), { headers: { cookie } })
+    const cookie = ready.enterpriseLoginRequired !== false
+      ? await identity.hostCookie(ready.url, ready.authenticationCookie)
+      : ready.authenticationCookie
+    const response = await fetch(new URL('/', ready.url), { headers: { cookie }, redirect: 'manual' })
     if (response.status !== 200 || !(await response.text()).includes('<html')) {
       throw new Error('desktop runtime: packaged frontend smoke failed')
     }
     const pluginResponse = await fetch(new URL('/desktop-smoke', ready.url), { headers: { cookie } })
-    if (await pluginResponse.text() !== 'plugin route ready') throw new Error('desktop runtime: plugin HTTP route failed')
+    if (!pluginResponse.ok || await pluginResponse.text() !== 'plugin route ready') throw new Error('desktop runtime: plugin HTTP route failed')
     const installation = await fetch(new URL('/desktop-smoke-install', ready.url), {
       headers: { cookie }, signal: AbortSignal.timeout(120_000),
     })
@@ -232,8 +241,10 @@ export function apply(ctx) {
     console.log('desktop runtime: DOCX, XLSX, PPTX to PDF, image rendering, conversion, and recalculation passed')
   } finally {
     clearTimeout(timer)
-    try { await host.stop() } finally {
-      await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    try { await host?.stop() } finally {
+      try { await identity?.close() } finally {
+        await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+      }
     }
   }
 }

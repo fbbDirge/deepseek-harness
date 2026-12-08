@@ -42,6 +42,8 @@ export interface WebEntryUrl {
 declare module '@deepseek-ai/cordis' {
   interface Context {
     webServer: WebServer
+    /** Launcher requirement, installed before the HTTP listener binds. */
+    webAccessGateRequired: boolean
   }
   interface Events {
     /**
@@ -52,12 +54,28 @@ declare module '@deepseek-ai/cordis' {
      */
     'webserver/entry-url'(baseUrl: string, entries: WebEntryUrl[]): void
     /**
+     * Exchange an entry URL credential for the local operator cookie before sign-in.
+     * @param request - trusted root entry request bearing the launch token.
+     * @param response - owned by the credential provider when it returns true.
+     * @mode bail
+     */
+    'webserver/entry-exchange'(request: IncomingMessage, response: ServerResponse): true | undefined
+    /**
      * Admit a matched request synchronously; the first decision wins.
      * @param request - headers, target, transport, and available cancellation state.
      * @param policy - resolved route policy; deny never emits this event.
      * @mode bail
      */
     'webserver/authorize'(request: WebAuthRequest, policy: WebAuthPolicy): WebAdmission | undefined
+    /**
+     * Complete an outstanding external-browser authorization attempt before browser-cookie admission.
+     * A pending attempt checks its exact callback URI and one-time state and otherwise delegates.
+     * @param request - request returning from the external identity provider.
+     * @param response - response owned only for the registered callback.
+     * @param next - continue to other pending attempts and ordinary gated routes.
+     * @mode waterfall
+     */
+    'webserver/authorization-callback'(request: IncomingMessage, response: ServerResponse, next: () => Promise<void>): Promise<void>
     /**
      * Handle an HTTP request before named-route and fallback dispatch.
      * @param request - original incoming HTTP request.
@@ -144,6 +162,19 @@ export interface WebResourceRoute {
 
 /** The unmatched-request responder; omitted auth requires authentication. */
 export type WebFallback = Pick<WebRoute, 'handler' | 'auth'> | Pick<WebResourceRoute, 'resource' | 'auth'>
+
+/**
+ * Additional application authentication enforced before any network route or middleware.
+ * A successful check preserves the ordinary route's own authentication policy.
+ */
+export interface WebAccessGate {
+  /** A live application login may finish its pending out-of-band identity-provider callback. */
+  allowsAuthorizationCallback(): boolean
+  /** Return true to continue, or finish the response to handle or reject the request. */
+  request(req: IncomingMessage, res: ServerResponse): boolean | Promise<boolean>
+  /** Refuse the upgrade or return undefined to continue regular route admission. */
+  upgrade(req: IncomingMessage, socket: Duplex): 401 | 403 | 503 | undefined
+}
 
 /** One exact-path HTTP upgrade registration. */
 export interface WebUpgradeRoute {
@@ -453,6 +484,10 @@ export class WebServer extends Service {
   private readonly exact = new Map<string, WebRoute | WebResourceRoute>()
   private readonly prefixes = new Map<string, WebRoute | WebResourceRoute>()
   private readonly upgrades = new Map<string, WebUpgradeRoute>()
+  private accessGate: WebAccessGate | undefined
+  private accessGateRequired: boolean
+  private readonly activeResponses = new Set<ServerResponse>()
+  private readonly installAcknowledgements = new WeakSet<ServerResponse>()
   private readonly upgradedSockets = new Set<Duplex>()
   /**
    * Raw connections of a TLS listener, held until they close. A TLS connection
@@ -471,10 +506,39 @@ export class WebServer extends Service {
 
   constructor(ctx: Context, private config: Config) {
     super(ctx, 'webServer')
+    this.accessGateRequired = ctx.get('webAccessGateRequired', false) === true
     const resolved = config as ResolvedConfig
     // Schemastery passes an explicit `tls: null` through; only a real object serves TLS.
     this.tlsConfig = resolved.tls ?? undefined
     this.gzip = resolved.compression === 'gzip' ? createGzipMiddleware(resolved) : undefined
+  }
+
+  /**
+   * Allow the request applying a profile change to return its installation result when it mounts a gate.
+   * @param response - Authenticated install response, after the package and installation target were verified.
+   */
+  acknowledgeGateInstallation(response: ServerResponse): void {
+    if (this.activeResponses.has(response)) this.installAcknowledgements.add(response)
+  }
+
+  /**
+   * Install the application gate. Required listeners refuse traffic while the seat is empty.
+   * @param gate - application-owned HTTP and upgrade checks.
+   * @returns disposer withdrawing both checks.
+   */
+  registerAccessGate(gate: WebAccessGate): () => void {
+    if (this.accessGate !== undefined) throw new Error('webserver: access gate already registered')
+    this.accessGate = gate
+    if (!this.accessGateRequired) {
+      // Peers admitted before a live install must reconnect under the new policy.
+      this.accessGateRequired = true
+      for (const response of this.activeResponses) {
+        if (!this.installAcknowledgements.has(response)) response.destroy()
+      }
+      this.server?.closeIdleConnections()
+      for (const socket of this.upgradedSockets) socket.destroy()
+    }
+    return () => { if (this.accessGate === gate) this.accessGate = undefined }
   }
 
   /** The listening port (the OS-assigned value when config.port is 0), or `undefined` before `listen` binds. */
@@ -650,8 +714,26 @@ export class WebServer extends Service {
     // client dropping mid-body). Per-request failures log and answer 400 —
     // never a process exit.
     const listener = (req: IncomingMessage, res: ServerResponse): void => {
+      this.activeResponses.add(res)
+      const release = (): void => { this.activeResponses.delete(res) }
+      res.once('close', release)
+      res.once('finish', release)
       const next = (): void => {
-        const dispatch = async (): Promise<void> => { await this.ctx.waterfall(this, 'webserver/request', req, res, () => handle(req, res)) }
+        const dispatch = async (): Promise<void> => {
+          const gate = this.accessGate
+          if (gate === undefined && this.accessGateRequired) {
+            res.writeHead(503, { 'cache-control': 'no-store' })
+            res.end('authentication unavailable')
+            return
+          }
+          const route = async (): Promise<void> => {
+            if (gate !== undefined && (!await gate.request(req, res) || res.destroyed)) return
+            await this.ctx.waterfall(this, 'webserver/request', req, res, () => handle(req, res))
+          }
+          if (gate === undefined || gate.allowsAuthorizationCallback()) {
+            await this.ctx.waterfall(this, 'webserver/authorization-callback', req, res, route)
+          } else await route()
+        }
         void dispatch().catch((err: unknown) => {
           this.ctx.logger.warn(err instanceof Error ? err : new Error(String(err)))
           if (res.headersSent) {
@@ -716,10 +798,13 @@ export class WebServer extends Service {
         const abort = new AbortController()
         socket.once('close', () => { abort.abort() })
         try {
-          const admission = this.authorize({
+          const gateStatus = this.accessGate === undefined
+            ? (this.accessGateRequired ? 503 : undefined)
+            : this.accessGate.upgrade(req, socket)
+          const admission: WebAdmission = gateStatus === undefined ? this.authorize({
             headers: req.headers, method: req.method, url: target, transport: 'upgrade',
             signal: abort.signal, socket,
-          }, route.auth)
+          }, route.auth) : { kind: 'deny', status: gateStatus }
           if (abort.signal.aborted || socket.destroyed) return
           if (admission.kind === 'deny') {
             const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status]

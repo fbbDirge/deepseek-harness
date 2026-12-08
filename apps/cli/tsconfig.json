@@ -35,6 +35,7 @@
     {
       "path": "../../packages/bundle/web-app"
     },
+    { "path": "../../packages/host/enterprise-login" },
     {
       "path": "../../packages/host/webserver"
     },

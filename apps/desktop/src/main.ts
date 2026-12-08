@@ -71,6 +71,11 @@ import { installDesktopShortcuts } from './keyboard.ts'
 import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { openEnterpriseLogin } from './enterprise-login.ts'
+import {
+  applyEnterpriseResourceEnvironment,
+  ensureEnterpriseResourceBundles,
+  resolveEnterpriseResourceDir,
+} from './enterprise-config.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
 
@@ -407,7 +412,10 @@ async function main(): Promise<void> {
     return result.environment
   })
   let hostEnvironment: NodeJS.ProcessEnv = process.env
-  const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }
+  const enterpriseDir = resolveEnterpriseResourceDir(app.isPackaged, process.resourcesPath, process.env)
+  const prepareHostEnvironment = async (): Promise<void> => {
+    hostEnvironment = applyEnterpriseResourceEnvironment(await loginShell, enterpriseDir)
+  }
   let quitting = false
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
@@ -749,6 +757,7 @@ async function main(): Promise<void> {
     startup ??= (async () => {
       await backend.start(async () => {
         await Promise.all([manager.applyRelease(), prepareHostEnvironment()])
+        if (enterpriseDir !== undefined) await ensureEnterpriseResourceBundles(activeProject, enterpriseDir, resources)
       })
       if (backend.host !== undefined) {
         await navigateMain(applicationUrl)
